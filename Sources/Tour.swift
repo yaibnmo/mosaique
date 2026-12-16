@@ -13,10 +13,12 @@ final class TourController: NSObject, NSWindowDelegate {
     private var ghost: NSWindow?
     private let hint = TourHintPanel()
 
+    var isOpen: Bool { window != nil }
+
     func show(engine: WindowEngine) {
         if let window {
-            NSApp.activate(ignoringOtherApps: true)
-            window.makeKeyAndOrderFront(nil)
+            // Already open (perhaps behind other windows or on another Space); not while it tucks away.
+            if model?.finishing != true { AppFocus.bringForward(window) }
             return
         }
         let model = TourModel(engine: engine)
@@ -27,13 +29,17 @@ final class TourController: NSObject, NSWindowDelegate {
         model.onClose = { [weak self] in self?.window?.close() }
         model.onAskAccess = { [weak self] in self?.hint.show() }
         model.onHideHint = { [weak self] in self?.hint.close() }
+        // Access granted in System Settings: the tour comes back in front for the next step.
+        model.onAccessGranted = { [weak self] in if let window = self?.window { AppFocus.bringForward(window) } }
         model.start()
         self.model = model
         window = w
         // Mosaïque has no Dock icon; it comes forward while the tour is open.
-        NSApp.activate(ignoringOtherApps: true)
-        w.makeKeyAndOrderFront(nil)
+        AppFocus.bringForward(w)
     }
+
+    /// Closes the tour without finishing it, e.g. when setup was completed from the menu bar panel.
+    func dismiss() { window?.close() }
 
     /// A titled window whose content runs under the transparent title bar; 920×680 in total.
     static func makeWindow(model: TourModel) -> NSWindow {
@@ -43,6 +49,7 @@ final class TourController: NSObject, NSWindowDelegate {
         w.titlebarAppearsTransparent = true
         w.isMovableByWindowBackground = true
         w.isReleasedWhenClosed = false
+        w.collectionBehavior = [.moveToActiveSpace]
         w.standardWindowButton(.miniaturizeButton)?.isHidden = true
         w.standardWindowButton(.zoomButton)?.isHidden = true
         let host = NSHostingView(rootView: TourRootView(model: model))
@@ -57,6 +64,7 @@ final class TourController: NSObject, NSWindowDelegate {
         hint.close()
         model = nil
         window = nil
+        if let closing = notification.object as? NSWindow { AppFocus.windowClosed(closing) }
     }
 
     /// The tour shrinks toward the Mosaïque item in the menu bar, then closes.
@@ -103,8 +111,8 @@ final class TourController: NSObject, NSWindowDelegate {
             let f = item.frame
             return CGRect(x: f.midX - wd / 2, y: f.midY - h / 2, width: wd, height: h)
         }
-        let screen = NSScreen.main ?? NSScreen.screens[0]
-        return CGRect(x: screen.frame.maxX - 170 - wd / 2, y: screen.frame.maxY - 12 - h / 2, width: wd, height: h)
+        let frame = (NSScreen.main ?? NSScreen.screens.first)?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        return CGRect(x: frame.maxX - 170 - wd / 2, y: frame.maxY - 12 - h / 2, width: wd, height: h)
     }
 }
 
@@ -117,7 +125,9 @@ final class TourModel: ObservableObject {
     /// Opened again from Settings after setup: the last button just closes.
     let reopened: Bool
 
-    @Published var step = 0
+    /// Saved until setup is done, so a tour closed or quit midway resumes where it was.
+    @Published var step = 0 { didSet { if !reopened && engine != nil { UserDefaults.standard.set(step, forKey: Self.savedStepKey) } } }
+    static let savedStepKey = "tourStep"
     @Published var forward = true
     @Published var settled = false
     @Published var input: TourInput = .keyboard
@@ -137,6 +147,7 @@ final class TourModel: ObservableObject {
     var onClose: (() -> Void)?
     var onAskAccess: (() -> Void)?
     var onHideHint: (() -> Void)?
+    var onAccessGranted: (() -> Void)?
     private var timer: Timer?
     private var loginApplied = false
 
@@ -152,6 +163,10 @@ final class TourModel: ObservableObject {
         taken = engine?.unavailableShortcuts ?? []
         shortcutsOn = engine?.shortcutsEnabled ?? true
         settled = reopened
+        if !reopened, engine != nil {
+            let saved = min(max(0, UserDefaults.standard.integer(forKey: Self.savedStepKey)), Self.stepNames.count - 1)
+            if saved > 0 { step = saved; settled = true }
+        }
     }
 
     func start() {
@@ -165,8 +180,10 @@ final class TourModel: ObservableObject {
     private func poll() {
         let value = AXIsProcessTrusted()
         if value != trusted {
+            // Read before the reset below, or a request made from any step would never bring the tour back.
+            let wasAsked = asked
             withAnimation(.easeInOut(duration: 0.25)) { trusted = value; if value { asked = false } }
-            if value { onHideHint?() }
+            if value { onHideHint?(); if wasAsked || step == 1 || step == 5 { onAccessGranted?() } }
         }
         if let engine {
             let list = engine.unavailableShortcuts
@@ -233,6 +250,7 @@ final class TourModel: ObservableObject {
         if reopened { onClose?(); return }
         guard trusted else { return }
         finishing = true
+        UserDefaults.standard.removeObject(forKey: Self.savedStepKey)
         engine?.completeSetup()
         onFinish?()
     }

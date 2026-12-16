@@ -294,7 +294,7 @@ struct TourPermissionStep: View {
                         TourWaitingDots().frame(width: 26, height: 16)
                         VStack(alignment: .leading, spacing: 4) {
                             Text("En attente… Active Mosaïque dans la liste.").font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.text)
-                            Text("Mosaïque le remarque tout de suite, rien à redémarrer. Absente de la liste ? Clique sur + et choisis Mosaïque dans Applications.")
+                            Text("Mosaïque le remarque tout de suite, rien à redémarrer. Absente de la liste ? Clique sur + et choisis Mosaïque dans Applications. Déjà cochée ? Retire-la avec « − », puis ajoute-la à nouveau.")
                                 .font(.system(size: 11.5)).foregroundStyle(p.text3).fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 0)
@@ -410,7 +410,7 @@ struct TourCustomizeStep: View {
                 }
                 section("Quand un écran est plein", note: nil) {
                     VStack(spacing: 6) {
-                        radio("stack", "Empiler dans la case active", "La nouvelle fenêtre rejoint la case où tu es, par-dessus. Passe de l’une à l’autre avec ⌃⌥` ou la poignée.")
+                        radio("stack", "Empiler dans la case active", KeyboardLayout.localized("La nouvelle fenêtre rejoint la case où tu es, par-dessus. Passe de l’une à l’autre avec ⌃⌥` ou la poignée."))
                         radio("float", "Flotter au milieu", "La nouvelle fenêtre flotte au milieu jusqu’à ce qu’il y ait de la place.")
                     }
                 }

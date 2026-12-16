@@ -22,6 +22,7 @@ final class TabViewController {
     /// The app in front before Tab View took the keys; it comes back when Tab View closes without switching.
     private var previousApp: NSRunningApplication?
     private var resignObserver: NSObjectProtocol?
+    private var screenObserver: NSObjectProtocol?
     /// Most recently used windows first.
     private var recent: [Int] = []
     private var cancellables: Set<AnyCancellable> = []
@@ -32,14 +33,31 @@ final class TabViewController {
         model.choose = { [weak self] id in self?.commit(id) }
         // Window activation order, for the first pick. The engine republishes its rows after every scan,
         // which includes focus changes inside an app; app switches are caught straight away.
-        engine.$windowRows.sink { [weak self] _ in DispatchQueue.main.async { self?.noteActive() } }.store(in: &cancellables)
+        // Not pruned against the rows: they leave out other Spaces, hidden apps and background tabs, whose
+        // history must survive a Space switch or ⌘H. The list is capped and `firstPick` skips ids not offered.
+        engine.$windowRows.sink { [weak self] _ in
+            DispatchQueue.main.async { self?.noteActive() }
+        }.store(in: &cancellables)
+        // Clean Space hides every other window: Tab View has nothing to offer while it shows.
+        engine.$cleanSpace.sink { [weak self] on in if on { DispatchQueue.main.async { self?.cancel() } } }.store(in: &cancellables)
         observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self?.noteActive() }
         })
+        // Another Space slid in: the snapshot shows windows that are no longer there. Tab View closes and the app
+        // in front of the new Space keeps the keys (the one it had before belongs to the Space that left).
+        observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.close(restore: false)
+        })
+        // The maps and the panel's place come from the screens at opening: a display change makes them wrong.
+        screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.cancel()
+        }
     }
 
     deinit {
         observers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
+        screenObserver.map(NotificationCenter.default.removeObserver)
+        resignObserver.map(NotificationCenter.default.removeObserver)
         poll?.invalidate()
         monitors.forEach(NSEvent.removeMonitor)
     }
@@ -47,7 +65,7 @@ final class TabViewController {
     /// Opens Tab View, or moves the selection by `step` if it is already open.
     func open(step: Int) {
         if phase != .closed { move(by: step); return }
-        guard !engine.cleanSpace else { return }
+        guard !engine.cleanShowing else { return }
         noteActive()
         let snapshot = makeSnapshot()
         guard !snapshot.order.isEmpty else { return }
@@ -97,7 +115,7 @@ final class TabViewController {
         let displays = engine.displays.sorted { ($0.frame.minX, $0.frame.minY) < ($1.frame.minX, $1.frame.minY) }
         var screens: [TabViewScreen] = []
         var order: [Int] = []
-        for display in displays {
+        for display in displays where display.frame.width > 0 && display.frame.height > 0 {
             let own = rows.filter { $0.screenID == display.id || ($0.screenID.isEmpty && display.id == displays.first?.id) }
             let byID = Dictionary(own.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             let layout = engine.tabViewOrder(for: display.id).filter { byID[$0] != nil }
@@ -140,9 +158,9 @@ final class TabViewController {
     private func show() {
         guard phase == .pending else { return }
         showWork = nil
-        phase = .shown
         let panel = self.panel ?? makePanel()
-        guard let host else { return }
+        guard let host else { close(); return }
+        phase = .shown
         host.layoutSubtreeIfNeeded()
         let size = host.fittingSize
         let screen = activeScreen()?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
@@ -212,15 +230,39 @@ final class TabViewController {
     }
 
     private func close(restore: Bool = true) {
+        guard phase != .closed else { return }
         let wasShown = phase == .shown
         showWork?.cancel(); showWork = nil
         poll?.invalidate(); poll = nil
         monitors.forEach(NSEvent.removeMonitor); monitors.removeAll()
+        resignObserver.map(NotificationCenter.default.removeObserver); resignObserver = nil
         phase = .closed
         model.visible = false
         panel?.orderOut(nil)
-        if wasShown && restore { previousApp?.activate() }
+        if wasShown && restore { Self.bringForward(previousApp) }
         if wasShown { previousApp = nil }
+    }
+
+    /// Gives the keys back to the app that had them. Since macOS 14, `activate()` is only a request that is
+    /// refused once Mosaïque is no longer active; Accessibility brings the app forward directly, like `engine.select`.
+    private static func bringForward(_ app: NSRunningApplication?) {
+        guard let app, !app.isTerminated, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+        AXUIElementSetAttributeValue(AXUIElementCreateApplication(app.processIdentifier), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        NSApp.yieldActivation(to: app)
+        app.activate()
+    }
+
+    /// A click outside Tab View: the clicked app (or Mosaïque's own window) normally takes the keys by itself.
+    /// If nothing took over (a menu bar extra, an overlay), the app that had the keys gets them back.
+    private func closeForOutsideClick() {
+        guard phase != .closed else { return }
+        let app = phase == .shown ? previousApp : nil
+        close(restore: false)
+        guard app != nil else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self, self.phase == .closed, NSApp.isActive, NSApp.keyWindow == nil else { return }
+            Self.bringForward(app)
+        }
     }
 
     // MARK: Choosing
@@ -230,10 +272,12 @@ final class TabViewController {
         let chosen = id ?? model.selected
         let wasActive = activeID
         let item = chosen.flatMap { model.snapshot.item($0) }
+        // A window closed since the snapshot cannot be chosen: the app that had the keys gets them back.
+        let exists = chosen.map { id in engine.windowRows.contains { $0.id == id } } ?? false
         // Choosing a minimized window restores it; engine.select handles both and brings its app forward.
-        let switching = chosen != nil && (chosen != wasActive || item?.state == .minimized)
+        let switching = exists && (chosen != wasActive || item?.state == .minimized)
         close(restore: !switching)
-        guard let chosen else { return }
+        guard let chosen, exists else { return }
         if switching { engine.select(chosen) }
         remember(chosen)
     }
@@ -291,6 +335,8 @@ final class TabViewController {
                 let p = NSEvent.mouseLocation
                 if hypot(p.x - self.startMouse.x, p.y - self.startMouse.y) > 2 { self.model.hoverEnabled = true }
             }
+            // Opened without ⌥ and hover armed: nothing left to watch at 120 Hz.
+            if self.sticky && self.model.hoverEnabled { self.poll?.invalidate(); self.poll = nil }
         }
         RunLoop.main.add(timer, forMode: .common)
         poll = timer
@@ -316,9 +362,19 @@ final class TabViewController {
             if let self, !self.sticky, !event.modifierFlags.contains(.option) { self.commit() }
             return event
         }) { monitors.append(flags) }
-        if let clicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in self?.cancel() }) {
+        if let clicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown], handler: { [weak self] _ in self?.closeForOutsideClick() }) {
             monitors.append(clicks)
         }
+        // The global monitor misses clicks in Mosaïque's own windows (Settings, the menu bar item, overlays).
+        // A window of Mosaïque that takes the keys keeps them; a click on an overlay gives them back.
+        if let ownClicks = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown], handler: { [weak self] event in
+            if let self, self.phase == .shown, event.window !== self.panel { self.closeForOutsideClick() }
+            return event
+        }) { monitors.append(ownClicks) }
+        // If Mosaïque could not take the keys (activation refused), Esc still closes it from the app in front.
+        if let escape = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
+            if event.keyCode == 53 { self?.cancel() }
+        }) { monitors.append(escape) }
         resignObserver.map(NotificationCenter.default.removeObserver)
         // ⌘⇥ or a click in another app while Tab View is open: it closes, leaving the new app in front.
         resignObserver = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in

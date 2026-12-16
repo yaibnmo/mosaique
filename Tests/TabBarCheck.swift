@@ -66,6 +66,44 @@ enum TabBarCheck {
         hud.dismiss(animated: false)
         check("la barre se ferme", !hud.isVisible && hud.anchorKey == nil)
 
+        // Closing with animation, then reopening: the shrink of the close must not stay on the bar.
+        hud.show(key: "d", center: CGPoint(x: 600, y: 500), area: area, tabs: tabs(), actions: actions)
+        hud.dismiss()
+        hud.show(key: "d", center: CGPoint(x: 600, y: 500), area: area, tabs: tabs(), actions: actions)
+        check("rouverte pendant la fermeture : plus de réduction", hud.contentView?.layer?.animation(forKey: "close") == nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        check("rouverte pendant la fermeture : reste ouverte", hud.isVisible && hud.anchorKey == "d" && hud.alphaValue == 1)
+
+        // A chip dragged while the engine refreshes the bar: the chips are not rebuilt under the pointer.
+        let chip = hud.chipButtons[0]
+        func mouse(_ type: NSEvent.EventType, _ point: CGPoint) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: chip.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+                               windowNumber: hud.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        chip.mouseDown(with: mouse(.leftMouseDown, CGPoint(x: 5, y: 5)))
+        chip.mouseDragged(with: mouse(.leftMouseDragged, CGPoint(x: 30, y: 5)))
+        check("glisser une puce", chip.isDragging && hud.draggedChip === chip)
+        showing = 0
+        hud.refresh(key: "d", center: CGPoint(x: 600, y: 500), area: area, tabs: tabs(), actions: actions)
+        check("pas de reconstruction pendant le glisser", hud.chipButtons.first === chip)
+        var cancelled: Int?
+        hud.onChipDragCancel = { cancelled = $0 }
+        hud.dismiss(animated: false)
+        check("fermée pendant le glisser : le glisser est abandonné", !chip.isDragging && cancelled == 0)
+
+        // No peek veil hidden then shown again at once: it ends visible, not ordered in at 0.
+        let veil = DecorationPanel()
+        let small = CGRect(x: 40, y: 40, width: 120, height: 90)
+        veil.render(screen: small, holes: [], dim: 0, outlines: [small.insetBy(dx: 20, dy: 20)], color: .systemBlue, width: 3, blur: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        veil.render(screen: small, holes: [], dim: 0, outlines: [], color: .systemBlue, width: 3, blur: false)
+        veil.render(screen: small, holes: [], dim: 0, outlines: [small.insetBy(dx: 20, dy: 20)], color: .systemBlue, width: 3, blur: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        check("voile masqué puis réaffiché : visible", veil.isVisible && veil.alphaValue == 1)
+        veil.render(screen: small, holes: [], dim: 0, outlines: [], color: .systemBlue, width: 3, blur: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        check("voile masqué : retiré de l’écran", !veil.isVisible)
+
         print(failures == 0 ? "PASS: poignée et barre conformes aux mesures de référence." : "ÉCHEC: \(failures) vérification(s).")
         exit(failures == 0 ? 0 : 1)
     }

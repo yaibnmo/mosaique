@@ -14,14 +14,15 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         if let page, SettingsPage.all.contains(where: { $0.id == page }) { nav.page = page; nav.query = "" }
         engine.trusted = AXIsProcessTrusted()
         let w = window ?? makeWindow(engine: engine)
-        NSApp.activate(ignoringOtherApps: true)
-        guard !w.isVisible || closing else { w.makeKeyAndOrderFront(nil); return }
+        // A frame saved on a display that is no longer connected would open the window out of reach.
+        if !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(w.frame) }) { w.center() }
+        guard !w.isMiniaturized, !w.isVisible || closing else { AppFocus.bringForward(w); return }
         closing = false
         // Opens like the reference: fades in while rising 8 pt, 0.3 s on cubic-bezier(.2,.8,.2,1).
         let final = w.frame
         w.alphaValue = 0
         w.setFrame(final.offsetBy(dx: 0, dy: -8), display: false)
-        w.makeKeyAndOrderFront(nil)
+        AppFocus.bringForward(w)
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.3
             context.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1)
@@ -39,6 +40,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         w.isReleasedWhenClosed = false
         w.backgroundColor = SettingsPalette.windowBackground
         w.delegate = self
+        // Opens on the Space the user is in rather than switching to the one it was left on.
+        w.collectionBehavior = [.moveToActiveSpace]
         w.contentView = NSHostingView(rootView: SettingsRoot(engine: engine).environmentObject(nav))
         w.setContentSize(CGSize(width: 760, height: 560))
         w.center()
@@ -57,6 +60,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }, completionHandler: { [weak self] in
             guard let self, self.closing else { return }
             sender.orderOut(nil); sender.alphaValue = 1; self.closing = false
+            if NSColorPanel.sharedColorPanelExists { NSColorPanel.shared.orderOut(nil) }
+            AppFocus.windowClosed(sender)
         })
         return false
     }
@@ -108,6 +113,7 @@ struct SettingsSearchItem: Identifiable {
         .init(page: "layout", label: "Disposition", anchor: "layout.kind", keywords: "grille colonnes rangées"),
         .init(page: "layout", label: "Fenêtres par écran", anchor: "layout.count", keywords: "nombre plein écran côte à côte grille de quatre"),
         .init(page: "layout", label: "Quand un écran est plein", anchor: "layout.full", keywords: "empiler pile flotter milieu"),
+        .init(page: "layout", label: "Glisser pour échanger", anchor: "layout.drag", keywords: "souris glisser déposer échanger pile commande"),
         .init(page: "layout", label: "Déplacer vers un écran plein", anchor: "layout.move", keywords: "échanger empiler écran suivant"),
         .init(page: "layout", label: "Espace entre les fenêtres", anchor: "layout.gap", keywords: "marge écart bords gap"),
         .init(page: "highlight", label: "Surbrillance", anchor: "highlight.mode", keywords: "bordure lueur active toutes"),
@@ -168,6 +174,8 @@ struct SettingsRoot: SettingsThemed {
         .ignoresSafeArea()
         .onReceive(NotificationCenter.default.publisher(for: .settingsWindowDidBecomeKey)) { _ in
             if engine.trusted != AXIsProcessTrusted() { engine.trusted = AXIsProcessTrusted() }
+            // The login item may have been approved or removed in System Settings meanwhile.
+            engine.objectWillChange.send()
         }
     }
 

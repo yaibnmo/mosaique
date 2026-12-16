@@ -14,10 +14,22 @@ echo "› Téléchargement de la dernière version…"
 curl -fsSL "https://github.com/$REPO/releases/latest/download/Mosaique.zip" -o "$tmp/Mosaique.zip"
 ditto -x -k "$tmp/Mosaique.zip" "$tmp"
 
+# Une copie déjà ouverte (même ailleurs qu'Applications) garderait la main : la nouvelle s'effacerait devant elle.
+# Seuls les processus de l'utilisateur courant sont visés ; aucun statut de pgrep/pkill ne doit arrêter le script (set -e).
+me=$(id -u)
+if pgrep -u "$me" -x Mosaique >/dev/null 2>&1; then
+  echo "› Fermeture de Mosaïque…"
+  osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || true
+  sleep 1; pkill -u "$me" -x Mosaique >/dev/null 2>&1 || true
+  for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -u "$me" -x Mosaique >/dev/null 2>&1 || break; sleep 0.3; done
+  # Encore là : la nouvelle copie passerait la main à celle qui meurt, puis quitterait.
+  if pgrep -u "$me" -x Mosaique >/dev/null 2>&1; then
+    pkill -9 -u "$me" -x Mosaique >/dev/null 2>&1 || true
+    for _ in 1 2 3 4 5; do pgrep -u "$me" -x Mosaique >/dev/null 2>&1 || break; sleep 0.2; done
+  fi
+fi
 if [ -d "$APP" ]; then
   echo "› Remplacement de la version installée…"
-  osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || true
-  sleep 1; pkill -x Mosaique >/dev/null 2>&1 || true
   rm -rf "$APP"
   # Une nouvelle copie a une nouvelle signature : l'ancienne autorisation Accessibilité ne vaut plus.
   tccutil reset Accessibility "$BUNDLE_ID" >/dev/null 2>&1 || true

@@ -92,6 +92,7 @@ struct MenuBarSnapshot {
     var screenSize = CGSize(width: 1440, height: 875)
     var panes: [PreviewPane] = []
     var focusActive = false
+    var stageManager = false
     var customSizes = false
     var kind: LayoutKind = .grid
     var capacity = 3
@@ -108,7 +109,9 @@ struct MenuBarSnapshot {
     var tall: Bool { screenSize.height > screenSize.width }
     var previewMessage: String? {
         if !setupDone { return "Termine la configuration pour commencer" }
-        if !enabled || !trusted { return "Le rangement est désactivé" }
+        if !trusted { return "En attente de l’accès Accessibilité" }
+        if !enabled { return "Le rangement est désactivé" }
+        if stageManager { return "En pause pendant Stage Manager" }
         if panes.isEmpty { return "Aucune fenêtre à ranger sur cet écran" }
         return nil
     }

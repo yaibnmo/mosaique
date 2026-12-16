@@ -389,22 +389,31 @@ struct TourScene: View {
         let p = TourGeo.grip(w.frame, floating: w.floating)
         if state.stackCount > 1 {
             ForEach(Array(TourGeo.marks(count: state.stackCount, shown: state.stackShown, at: p).enumerated()), id: \.offset) { i, m in
-                RoundedRectangle(cornerRadius: max(1, 0.6 * s)).fill(i == state.stackShown ? Color.tourOrange : Color.tourOrange.opacity(0.5))
-                    .overlay(RoundedRectangle(cornerRadius: max(1, 0.6 * s)).strokeBorder(Color.black.opacity(0.35), lineWidth: 0.5))
-                    .frame(width: max(m.width * s, i == state.stackShown ? 9 : 4), height: max(2.5, m.height * s))
-                    .shadow(color: .black.opacity(0.3), radius: 1.2)
-                    .position(x: m.midX * s, y: m.midY * s)
+                gripMark(m, shown: i == state.stackShown, s: s)
             }
         } else {
-            let near = state.bar || (state.cursor.map { hypot($0.x - p.x, $0.y - p.y) < 8 } ?? false)
+            let near: Bool = state.bar || (state.cursor.map { hypot($0.x - p.x, $0.y - p.y) < 8 } ?? false)
+            let width: CGFloat = max(near ? 15 : 11, (near ? 9.8 : 7.1) * s)
+            let height: CGFloat = max(2.5, 1.2 * s)
             Capsule().fill(Color.white.opacity(0.96))
                 .overlay(Capsule().strokeBorder(Color.black.opacity(0.35), lineWidth: 0.5))
-                .frame(width: max(near ? 15 : 11, (near ? 9.8 : 7.1) * s), height: max(2.5, 1.2 * s))
+                .frame(width: width, height: height)
                 .opacity(near ? 1 : 0.55)
                 .shadow(color: .black.opacity(0.3), radius: 1.5, y: 0.5)
                 .position(x: p.x * s, y: p.y * s)
                 .animation(.easeOut(duration: 0.15), value: near)
         }
+    }
+
+    private func gripMark(_ m: CGRect, shown: Bool, s: CGFloat) -> some View {
+        let radius: CGFloat = max(1, 0.6 * s)
+        let width: CGFloat = max(m.width * s, shown ? 9 : 4)
+        let height: CGFloat = max(2.5, m.height * s)
+        return RoundedRectangle(cornerRadius: radius).fill(shown ? Color.tourOrange : Color.tourOrange.opacity(0.5))
+            .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(Color.black.opacity(0.35), lineWidth: 0.5))
+            .frame(width: width, height: height)
+            .shadow(color: .black.opacity(0.3), radius: 1.2)
+            .position(x: m.midX * s, y: m.midY * s)
     }
 
     private func sweepBand(_ x: CGFloat, s: CGFloat) -> some View {
@@ -430,7 +439,7 @@ struct TourScene: View {
         HStack(spacing: max(6, 3 * s)) {
             HStack(spacing: max(2.5, 1.2 * s)) {
                 ForEach(Array(state.keys.enumerated()), id: \.offset) { _, key in
-                    Text(key).font(.system(size: cap * 0.5, weight: .semibold, design: .rounded)).foregroundStyle(.white)
+                    Text(KeyboardLayout.keycap(key)).font(.system(size: cap * 0.5, weight: .semibold, design: .rounded)).foregroundStyle(.white)
                         .frame(minWidth: cap, minHeight: cap).padding(.horizontal, key.count > 1 ? cap * 0.2 : 0)
                         .background(RoundedRectangle(cornerRadius: cap * 0.24, style: .continuous).fill(state.keysDown ? Color.tourAccent : Color.white.opacity(0.16)))
                         .scaleEffect(state.keysDown ? 0.92 : 1)
@@ -649,52 +658,22 @@ struct TourMiniBar: View {
     let s: CGFloat
     let detailed: Bool
 
+    private typealias BarButton = (symbol: String, title: String, keys: [String])
+    private var buttons: [BarButton] {
+        [("rectangle.lefthalf.filled", "Principale", ["⌃", "⌥", "↩"]),
+         (state.focused ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", state.focused ? "Quitter" : "Focus", ["⌃", "⌥", "Z"]),
+         (floating ? "rectangle.split.2x1" : "square.on.square", floating ? "Ranger" : "Flotter", ["⌃", "⌥", "F"])]
+    }
+
     var body: some View {
-        let r = TourGeo.bar(frame, stack: state.barStack, floating: floating)
-        let buttons: [(String, String, [String])] = [
-            ("rectangle.lefthalf.filled", "Principale", ["⌃", "⌥", "↩"]),
-            (state.focused ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", state.focused ? "Quitter" : "Focus", ["⌃", "⌥", "Z"]),
-            (floating ? "rectangle.split.2x1" : "square.on.square", floating ? "Ranger" : "Flotter", ["⌃", "⌥", "F"])]
+        let r: CGRect = TourGeo.bar(frame, stack: state.barStack, floating: floating)
         VStack(spacing: 0) {
             if state.barStack {
-                HStack(spacing: 1 * s) {
-                    Image(systemName: "chevron.left").font(.system(size: 3.2 * s, weight: .bold)).frame(width: 6 * s)
-                    ForEach(Array(state.stackApps.enumerated()), id: \.offset) { i, app in
-                        HStack(spacing: 1.2 * s) {
-                            TourAppIcon(app: app, size: 4.6 * s)
-                            if detailed { Text(app.name).font(.system(size: 3.1 * s, weight: .medium)).lineLimit(1) }
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.leading, 1 * s)
-                        .frame(width: TourGeo.chipWidth * s, height: 7 * s)
-                        .background(RoundedRectangle(cornerRadius: 1.7 * s).fill(i == state.stackShown ? Color.tourOrange.opacity(0.28) : (state.chipHot == i ? Color.white.opacity(0.1) : .clear)))
-                        .overlay(RoundedRectangle(cornerRadius: 1.7 * s).strokeBorder(Color.tourOrange.opacity(i == state.stackShown ? 0.7 : 0), lineWidth: 0.6))
-                    }
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").font(.system(size: 3.2 * s, weight: .bold)).frame(width: 6 * s)
-                }
-                .frame(height: TourGeo.stackRow * s - 0.5)
+                stackRow
                 Rectangle().fill(Color.white.opacity(0.1)).frame(height: 0.5).padding(.horizontal, 1.6 * s)
             }
             HStack(spacing: 0.5 * s) {
-                ForEach(0..<3, id: \.self) { i in
-                    VStack(spacing: 0.6 * s) {
-                        HStack(spacing: 1.2 * s) {
-                            Image(systemName: buttons[i].0).font(.system(size: 3.6 * s, weight: .medium))
-                            if detailed { Text(buttons[i].1).font(.system(size: 3.4 * s, weight: .semibold)) }
-                        }
-                        if detailed {
-                            HStack(spacing: 0.5 * s) {
-                                ForEach(buttons[i].2, id: \.self) { k in
-                                    Text(k).font(.system(size: 2.5 * s, weight: .medium)).foregroundStyle(Color(tourHex: 0xEBEBF5, 0.65))
-                                        .frame(minWidth: 3.8 * s, minHeight: 3.6 * s).background(RoundedRectangle(cornerRadius: 0.9 * s).fill(Color.white.opacity(0.12)))
-                                }
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(RoundedRectangle(cornerRadius: 2 * s).fill(Color.white.opacity(state.barHot == i ? (state.pressing ? 0.2 : 0.12) : 0)))
-                }
+                ForEach(0..<3, id: \.self) { i in buttonView(i) }
             }
             .padding(1 * s)
             .frame(height: TourGeo.barSize.height * s)
@@ -705,6 +684,55 @@ struct TourMiniBar: View {
         .overlay(RoundedRectangle(cornerRadius: 3 * s, style: .continuous).strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.35), radius: 6 * s, y: 3 * s)
         .position(x: r.midX * s, y: r.midY * s)
+    }
+
+    private var stackRow: some View {
+        HStack(spacing: 1 * s) {
+            Image(systemName: "chevron.left").font(.system(size: 3.2 * s, weight: .bold)).frame(width: 6 * s)
+            ForEach(Array(state.stackApps.enumerated()), id: \.offset) { i, app in chip(i, app: app) }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.system(size: 3.2 * s, weight: .bold)).frame(width: 6 * s)
+        }
+        .frame(height: TourGeo.stackRow * s - 0.5)
+    }
+
+    private func chip(_ i: Int, app: TourApp) -> some View {
+        let shown: Bool = i == state.stackShown
+        let idle: Color = state.chipHot == i ? Color.white.opacity(0.1) : Color.clear
+        let fill: Color = shown ? Color.tourOrange.opacity(0.28) : idle
+        let radius: CGFloat = 1.7 * s
+        return HStack(spacing: 1.2 * s) {
+            TourAppIcon(app: app, size: 4.6 * s)
+            if detailed { Text(app.name).font(.system(size: 3.1 * s, weight: .medium)).lineLimit(1) }
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 1 * s)
+        .frame(width: TourGeo.chipWidth * s, height: 7 * s)
+        .background(RoundedRectangle(cornerRadius: radius).fill(fill))
+        .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(Color.tourOrange.opacity(shown ? 0.7 : 0), lineWidth: 0.6))
+    }
+
+    private func buttonView(_ i: Int) -> some View {
+        let button: BarButton = buttons[i]
+        let hot: Double = state.barHot == i ? (state.pressing ? 0.2 : 0.12) : 0
+        return VStack(spacing: 0.6 * s) {
+            HStack(spacing: 1.2 * s) {
+                Image(systemName: button.symbol).font(.system(size: 3.6 * s, weight: .medium))
+                if detailed { Text(button.title).font(.system(size: 3.4 * s, weight: .semibold)) }
+            }
+            if detailed {
+                HStack(spacing: 0.5 * s) {
+                    ForEach(button.keys, id: \.self) { k in keycap(k) }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(RoundedRectangle(cornerRadius: 2 * s).fill(Color.white.opacity(hot)))
+    }
+
+    private func keycap(_ k: String) -> some View {
+        Text(k).font(.system(size: 2.5 * s, weight: .medium)).foregroundStyle(Color(tourHex: 0xEBEBF5, 0.65))
+            .frame(minWidth: 3.8 * s, minHeight: 3.6 * s).background(RoundedRectangle(cornerRadius: 0.9 * s).fill(Color.white.opacity(0.12)))
     }
 }
 
@@ -729,14 +757,7 @@ struct TourMiniPanel: View {
             }
             .frame(height: 12 * s)
             HStack(spacing: 2.5 * s) {
-                ForEach(1...4, id: \.self) { n in
-                    let on = state.panelCount == n
-                    RoundedRectangle(cornerRadius: 1.4 * s).fill(on ? Color.tourAccent.opacity(0.14) : fill)
-                        .overlay(RoundedRectangle(cornerRadius: 1.4 * s).strokeBorder(on ? Color.tourAccent : .clear, lineWidth: max(0.8, 0.4 * s)))
-                        .overlay(TourCountGlyph(count: n, kind: .grid).fill(on ? Color.tourAccent : text.opacity(0.45)).padding(1.6 * s))
-                        .frame(width: 16 * s, height: 9 * s)
-                        .background(RoundedRectangle(cornerRadius: 1.4 * s).fill(state.panelHot == "count\(n)" ? fill : .clear).padding(-0.8 * s))
-                }
+                ForEach(1...4, id: \.self) { n in countButton(n, text: text, fill: fill) }
             }
             .frame(height: 12 * s)
             Rectangle().fill(fill).frame(height: 0.5).padding(.vertical, 1.4 * s)
@@ -751,6 +772,22 @@ struct TourMiniPanel: View {
         .overlay(RoundedRectangle(cornerRadius: 3.5 * s, style: .continuous).strokeBorder(dark ? Color.white.opacity(0.14) : Color.black.opacity(0.14), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.28), radius: 6 * s, y: 3 * s)
         .position(x: r.midX * s, y: r.midY * s)
+    }
+
+    /// Typed step by step: inline, this expression took the compiler over 30 s.
+    private func countButton(_ n: Int, text: Color, fill: Color) -> some View {
+        let on: Bool = state.panelCount == n
+        let radius: CGFloat = 1.4 * s
+        let tint: Color = on ? Color.tourAccent.opacity(0.14) : fill
+        let ring: Color = on ? Color.tourAccent : Color.clear
+        let ringWidth: CGFloat = max(0.8, 0.4 * s)
+        let glyph: Color = on ? Color.tourAccent : text.opacity(0.45)
+        let hot: Color = state.panelHot == "count\(n)" ? fill : Color.clear
+        return RoundedRectangle(cornerRadius: radius).fill(tint)
+            .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(ring, lineWidth: ringWidth))
+            .overlay(TourCountGlyph(count: n, kind: .grid).fill(glyph).padding(1.6 * s))
+            .frame(width: 16 * s, height: 9 * s)
+            .background(RoundedRectangle(cornerRadius: radius).fill(hot).padding(-0.8 * s))
     }
 
     @ViewBuilder private func label(_ t: String, size: CGFloat, weight: Font.Weight, color: Color, width: CGFloat) -> some View {
@@ -812,10 +849,15 @@ struct TourMiniTabView: View {
                 .overlay(RoundedRectangle(cornerRadius: 2.6 * s).strokeBorder(Color.white.opacity(0.1), lineWidth: 0.5))
                 .frame(width: m.width * s, height: m.height * s).position(x: m.midX * s, y: m.midY * s)
             ForEach(state.wins.filter { !$0.floating }) { w in
-                let t = TourGeo.tabTile(w.frame), on = state.tabPick == w.id
-                RoundedRectangle(cornerRadius: 2.2 * s).fill(on ? Color.tourAccent.opacity(0.3) : Color.white.opacity(0.07))
-                    .overlay(RoundedRectangle(cornerRadius: 2.2 * s).strokeBorder(on ? Color.tourAccent : (w.id == state.active ? Color.white.opacity(0.3) : .clear), lineWidth: on ? max(1.2, 0.6 * s) : 0.5))
-                    .overlay(TourAppIcon(app: w.app, size: min(t.height * 0.42, 11) * s))
+                let t: CGRect = TourGeo.tabTile(w.frame), on: Bool = state.tabPick == w.id
+                let fill: Color = on ? Color.tourAccent.opacity(0.3) : Color.white.opacity(0.07)
+                let idle: Color = w.id == state.active ? Color.white.opacity(0.3) : Color.clear
+                let stroke: Color = on ? Color.tourAccent : idle
+                let line: CGFloat = on ? max(1.2, 0.6 * s) : 0.5
+                let iconSize: CGFloat = min(t.height * 0.42, 11) * s
+                RoundedRectangle(cornerRadius: 2.2 * s).fill(fill)
+                    .overlay(RoundedRectangle(cornerRadius: 2.2 * s).strokeBorder(stroke, lineWidth: line))
+                    .overlay(TourAppIcon(app: w.app, size: iconSize))
                     .frame(width: t.width * s, height: t.height * s).position(x: t.midX * s, y: t.midY * s)
             }
             if detailed, let pick = state.wins.first(where: { $0.id == state.tabPick }) {
@@ -835,20 +877,18 @@ struct TourMiniActivity: View {
     let s: CGFloat
     @Environment(\.colorScheme) private var scheme
     var body: some View {
-        let dark = scheme == .dark
-        let text = dark ? Color(tourHex: 0xF5F5F7) : Color(tourHex: 0x1D1D1F)
-        let text2 = dark ? Color(tourHex: 0xEBEBF5, 0.6) : Color(tourHex: 0x3C3C43, 0.75)
-        let keys = Int(Double(count) * 0.42), clicks = Int(Double(count) * 0.3)
-        let minutes = (count * 4 + (keys + clicks) * 2) / 60
-        let big = max(16, 13 * s), small = max(7, 3.6 * s)
-        VStack(alignment: .leading, spacing: max(4, 2.4 * s)) {
-            HStack(spacing: max(3, 1.6 * s)) {
-                RoundedRectangle(cornerRadius: max(3, 1.4 * s)).fill(LinearGradient(colors: [Color(tourHex: 0x3DCCE6), Color(tourHex: 0x0D8CB5)], startPoint: .top, endPoint: .bottom))
-                    .frame(width: max(10, 6 * s), height: max(10, 6 * s))
-                    .overlay(Image(systemName: "chart.bar.fill").font(.system(size: max(6, 3.4 * s))).foregroundStyle(.white))
-                Text("Activité").font(.system(size: max(9, 4.4 * s), weight: .bold)).foregroundStyle(text)
-            }
-            HStack(alignment: .firstTextBaseline, spacing: max(3, 1.6 * s)) {
+        let dark: Bool = scheme == .dark
+        let text: Color = dark ? Color(tourHex: 0xF5F5F7) : Color(tourHex: 0x1D1D1F)
+        let text2: Color = dark ? Color(tourHex: 0xEBEBF5, 0.6) : Color(tourHex: 0x3C3C43, 0.75)
+        let keys: Int = Int(Double(count) * 0.42), clicks: Int = Int(Double(count) * 0.3)
+        let minutes: Int = (count * 4 + (keys + clicks) * 2) / 60
+        let big: CGFloat = max(16, 13 * s), small: CGFloat = max(7, 3.6 * s)
+        let spacing: CGFloat = max(4, 2.4 * s), inner: CGFloat = max(3, 1.6 * s), radius: CGFloat = max(7, 4 * s)
+        let background: Color = dark ? Color(tourHex: 0x2C2C31) : Color.white
+        let edge: Color = dark ? Color.white.opacity(0.12) : Color.black.opacity(0.12)
+        VStack(alignment: .leading, spacing: spacing) {
+            header(text: text)
+            HStack(alignment: .firstTextBaseline, spacing: inner) {
                 Text("\(count)").font(.system(size: big, weight: .bold, design: .rounded)).monospacedDigit().foregroundStyle(text).contentTransition(.numericText(value: Double(count)))
                 Text("fenêtres rangées\ncette semaine").font(.system(size: small)).foregroundStyle(text2).lineLimit(2)
             }
@@ -865,10 +905,20 @@ struct TourMiniActivity: View {
         .padding(max(7, 5 * s))
         .frame(width: s >= 1.2 ? 150 * s : nil, alignment: .leading)
         .fixedSize()
-        .background(RoundedRectangle(cornerRadius: max(7, 4 * s), style: .continuous).fill(dark ? Color(tourHex: 0x2C2C31) : .white))
-        .overlay(RoundedRectangle(cornerRadius: max(7, 4 * s), style: .continuous).strokeBorder(dark ? Color.white.opacity(0.12) : Color.black.opacity(0.12), lineWidth: 0.5))
+        .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(background))
+        .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(edge, lineWidth: 0.5))
         .shadow(color: .black.opacity(0.25), radius: 8 * s, y: 4 * s)
         .position(x: TourGeo.size.width / 2 * s, y: (TourGeo.area.midY - 4) * s)
+    }
+    private func header(text: Color) -> some View {
+        let icon: CGFloat = max(10, 6 * s)
+        let gradient = LinearGradient(colors: [Color(tourHex: 0x3DCCE6), Color(tourHex: 0x0D8CB5)], startPoint: .top, endPoint: .bottom)
+        return HStack(spacing: max(3, 1.6 * s)) {
+            RoundedRectangle(cornerRadius: max(3, 1.4 * s)).fill(gradient)
+                .frame(width: icon, height: icon)
+                .overlay(Image(systemName: "chart.bar.fill").font(.system(size: max(6, 3.4 * s))).foregroundStyle(.white))
+            Text("Activité").font(.system(size: max(9, 4.4 * s), weight: .bold)).foregroundStyle(text)
+        }
     }
     private func stat(_ title: String, _ value: String, text: Color, text2: Color, on: Bool) -> some View {
         VStack(alignment: .leading, spacing: 1) {

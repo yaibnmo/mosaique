@@ -45,7 +45,9 @@ struct TabViewSnapshot {
     }
     /// Map width: at most 560 pt and half the screen, scaled down together so several screens fit side by side.
     static func scale(for frames: [CGRect], maxWidth: CGFloat) -> CGFloat {
-        guard !frames.isEmpty else { return 0.25 }
+        // A display caught mid-reconfiguration can report no size: it must not turn the scale into NaN.
+        let frames = frames.filter { $0.width > 0 && $0.height > 0 }
+        guard !frames.isEmpty, maxWidth > 0 else { return 0.25 }
         let natural = frames.map { min(560, $0.width * 0.5) / $0.width }
         let base = natural.min() ?? 0.25
         let total = frames.reduce(0) { $0 + $1.width * base } + CGFloat(frames.count - 1) * 24

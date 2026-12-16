@@ -275,15 +275,34 @@ struct SettingsSlider: SettingsThemed {
     @Binding var value: Double
     let range: ClosedRange<Double>
     let step: Double
+    /// When false, a drag only writes the value once the knob rests or is released: for values that
+    /// rearrange every window (gap, border width), so a drag does not retile at each step.
+    var live = true
     let format: (Double) -> String
 
     @Environment(\.isEnabled) private var enabled
     @State private var dragging = false
+    @State private var draft: Double?
 
-    private func set(_ raw: Double) {
+    private var shown: Double { draft ?? value }
+
+    private func snap(_ raw: Double) -> Double {
         let snapped = (raw / step).rounded() * step
-        let clamped = min(range.upperBound, max(range.lowerBound, snapped))
+        return min(range.upperBound, max(range.lowerBound, snapped))
+    }
+    private func set(_ raw: Double) {
+        let clamped = snap(raw)
         if abs(clamped - value) > step / 1000 { value = clamped }
+    }
+    private func move(to raw: Double) {
+        guard !live else { set(raw); return }
+        let clamped = snap(raw)
+        if abs(clamped - shown) > step / 1000 { draft = clamped }
+    }
+    private func commit() {
+        guard let draft else { return }
+        self.draft = nil
+        set(draft)
     }
 
     var body: some View {
@@ -291,7 +310,7 @@ struct SettingsSlider: SettingsThemed {
             // Drawn rather than NSSlider: no tick marks and the same accent tint whether the window is key or not.
             GeometryReader { geo in
                 let knob: CGFloat = 16, width = geo.size.width - knob
-                let fraction = CGFloat((value - range.lowerBound) / (range.upperBound - range.lowerBound))
+                let fraction = CGFloat((shown - range.lowerBound) / (range.upperBound - range.lowerBound))
                 ZStack(alignment: .leading) {
                     Capsule().fill(p.fill).overlay(Capsule().strokeBorder(p.edge, lineWidth: 0.5)).frame(height: 6)
                     Capsule().fill(enabled ? p.accent : p.fill2).frame(width: max(6, fraction * width + knob / 2), height: 6)
@@ -305,13 +324,19 @@ struct SettingsSlider: SettingsThemed {
                 .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
                     dragging = true
                     let f = Double(min(1, max(0, (drag.location.x - knob / 2) / width)))
-                    set(range.lowerBound + f * (range.upperBound - range.lowerBound))
-                }.onEnded { _ in dragging = false })
+                    move(to: range.lowerBound + f * (range.upperBound - range.lowerBound))
+                }.onEnded { _ in dragging = false; commit() })
                 .animation(.easeOut(duration: 0.12), value: dragging)
             }
             .frame(width: 150, height: 20)
+            // While the knob rests on a value for a moment, apply it.
+            .task(id: draft) {
+                guard draft != nil else { return }
+                try? await Task.sleep(for: .milliseconds(350))
+                if !Task.isCancelled { commit() }
+            }
             .accessibilityElement()
-            .accessibilityValue(format(value))
+            .accessibilityValue(format(shown))
             .accessibilityAdjustableAction { direction in
                 switch direction {
                 case .increment: set(value + step)
@@ -319,7 +344,7 @@ struct SettingsSlider: SettingsThemed {
                 @unknown default: break
                 }
             }
-            Text(format(value)).font(.system(size: 12).monospacedDigit()).foregroundStyle(p.text2)
+            Text(format(shown)).font(.system(size: 12).monospacedDigit()).foregroundStyle(p.text2)
                 .frame(width: 40, alignment: .trailing)
         }
     }
@@ -364,7 +389,7 @@ struct SettingsKeycaps: SettingsThemed {
     var body: some View {
         HStack(spacing: 3) {
             ForEach(keys.indices, id: \.self) { index in
-                Text(keys[index]).font(.system(size: 11, weight: .medium)).foregroundStyle(p.text2)
+                Text(KeyboardLayout.keycap(keys[index])).font(.system(size: 11, weight: .medium)).foregroundStyle(p.text2)
                     .padding(.horizontal, 5).frame(minWidth: 22, minHeight: 17)
                     .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(p.solid)
                         .shadow(color: .black.opacity(0.1), radius: 0, x: 0, y: 0.5))

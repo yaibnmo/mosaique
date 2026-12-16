@@ -19,6 +19,7 @@ final class MenuBarController: NSObject {
     private var pending = false
     private var timer: Timer?
     private var iconKey = ""
+    private var tooltip = ""
     private(set) var isOpen = false
 
     init(engine: WindowEngine) {
@@ -42,16 +43,18 @@ final class MenuBarController: NSObject {
         observers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0); NotificationCenter.default.removeObserver($0) }
     }
 
-    /// Called whenever the engine state changes, to refresh the icon (filled, outlined, Clean Space mark).
+    /// Called after every engine scan and state change: refreshes the icon (filled, outlined, Clean Space mark)
+    /// and its tooltip only when they change, and the panel only while it is open.
     func refresh() {
         let filled = engine.statusKind == .active
         let mark = engine.cleanSpace
         let key = "\(filled)-\(mark)"
-        if key != iconKey {
+        if key != iconKey || item.button?.image == nil {
             iconKey = key
             item.button?.image = MenuBarGlyph.image(filled: filled, cleanMark: mark)
         }
-        item.button?.toolTip = "Mosaïque · " + engine.statusLine
+        let tip = "Mosaïque · " + engine.statusLine
+        if tip != tooltip { tooltip = tip; item.button?.toolTip = tip }
         if isOpen { model.snapshot = makeSnapshot() }
     }
 
@@ -78,7 +81,9 @@ final class MenuBarController: NSObject {
         s.secureInput = engine.secureInput && engine.shortcutsEnabled
         s.shortcutsEnabled = engine.shortcutsEnabled
         s.shortcutIssue = engine.shortcutIssue
-        s.focusActive = engine.focusActive
+        // Focus belongs to one screen: the preview dims the other panes only for that screen.
+        s.focusActive = engine.isFocused(screen: screen?.id)
+        s.stageManager = engine.stageManager
         if let screen {
             s.screenSize = screen.frame.size
             let config = engine.config(for: screen)
@@ -86,7 +91,7 @@ final class MenuBarController: NSObject {
             s.capacity = config.capacity
             s.customSizes = engine.hasCustomSizes(screen)
             s.columnCapacity = engine.columnCapacity(screen)
-            if s.enabled && s.setupDone && !engine.stageManager { s.panes = engine.preview(for: screen) }
+            if s.enabled && s.setupDone && !s.stageManager { s.panes = engine.preview(for: screen) }
         }
         s.bordersOn = engine.highlight == "all"
         s.hoverFocus = engine.hoverFocus
@@ -137,7 +142,14 @@ final class MenuBarController: NSObject {
             if !self.engine.trusted { self.engine.openAccessibility() }
             self.refresh()
         }
-        a.tidy = { [weak self] in self?.instant({ $0.setupDone = true }) { self?.engine.completeSetup() } }
+        a.tidy = { [weak self] in
+            self?.instant({ $0.setupDone = true }) {
+                guard let self else { return }
+                self.engine.completeSetup()
+                // Setup is done: a tour still open would offer to do it again.
+                if self.engine.setupDone { UserDefaults.standard.removeObject(forKey: TourModel.savedStepKey); TourController.shared.dismiss() }
+            }
+        }
         a.showKeyboard = { [weak self] in self?.close(animated: false); self?.openSettings?("keyboard") }
         a.resetSizes = { [weak self] in
             guard let self, let screen = self.screen else { return }
@@ -181,7 +193,10 @@ final class MenuBarController: NSObject {
 
     // MARK: Opening and closing
 
-    @objc private func itemClicked() { isOpen ? close(animated: true) : open() }
+    @objc private func itemClicked() {
+        clickPoint = NSEvent.mouseLocation
+        isOpen ? close(animated: true) : open()
+    }
 
     private func open() {
         guard !isOpen, let button = item.button, let buttonWindow = button.window else { return }
@@ -192,7 +207,7 @@ final class MenuBarController: NSObject {
         button.highlight(true)
 
         let size = host?.fittingSize ?? CGSize(width: 324, height: 600)
-        let final = frame(for: size, below: buttonWindow.frame)
+        let final = frame(for: size, below: anchorFrame(buttonWindow.frame))
         panel.alphaValue = 0
         panel.setFrame(final.offsetBy(dx: 0, dy: 4), display: false)
         panel.makeKeyAndOrderFront(nil)
@@ -257,10 +272,21 @@ final class MenuBarController: NSObject {
         guard let panel, let host, let buttonWindow = item.button?.window else { return }
         let size = host.fittingSize
         guard abs(size.height - panel.frame.height) > 0.5 || abs(size.width - panel.frame.width) > 0.5 else { return }
-        var frame = self.frame(for: size, below: buttonWindow.frame)
+        var frame = self.frame(for: size, below: anchorFrame(buttonWindow.frame))
         if !isOpen { frame.origin = panel.frame.origin }
         panel.setFrame(frame, display: true)
         panel.invalidateShadow()
+    }
+
+    /// The item's frame on the screen whose menu bar was clicked. With several displays the item shows on each
+    /// menu bar, but its window may report the frame of another one: then the panel opens under the pointer.
+    private var clickPoint: CGPoint?
+    private func anchorFrame(_ itemFrame: CGRect) -> CGRect {
+        guard let point = clickPoint,
+              let clicked = NSScreen.screens.first(where: { $0.frame.contains(point) }),
+              !clicked.frame.contains(CGPoint(x: itemFrame.midX, y: itemFrame.midY)) else { return itemFrame }
+        let top = clicked.frame.maxY - NSStatusBar.system.thickness
+        return CGRect(x: point.x - itemFrame.width / 2, y: top, width: itemFrame.width, height: NSStatusBar.system.thickness)
     }
 
     /// Centred under the item, 4 pt below the menu bar, kept 8 pt inside the screen.
@@ -295,6 +321,14 @@ final class MenuBarController: NSObject {
         }) { monitors.append(keys) }
         let center = NSWorkspace.shared.notificationCenter
         observers.append(center.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in self?.close(animated: false) })
+        // ⌘⇥ or an app coming forward by itself: the panel goes away like a menu.
+        observers.append(center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            guard let self, app?.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+            // An activation while the pointer is on the panel (hover focus raising the window below) is not a click away.
+            if let panel = self.panel, panel.frame.contains(NSEvent.mouseLocation) { return }
+            self.close(animated: true)
+        })
         observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in self?.close(animated: false) })
     }
 

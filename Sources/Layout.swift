@@ -80,6 +80,28 @@ enum Direction: CaseIterable {
             return a.0 < b.0
         }?.0
     }
+
+    /// The tile that way from a rectangle that is not a tile (a floating window, the pointer), ranked as `neighbor`.
+    func neighbor(from rect: CGRect, in frames: [CGRect]) -> Int? {
+        neighbor(of: frames.count, in: frames + [rect])
+    }
+
+    /// Entering a screen that way: the tile along the edge it is entered from (the left edge going right…),
+    /// then the one best aligned with `from` on the other axis.
+    func entry(from: CGRect, into frames: [CGRect]) -> Int? {
+        func key(_ r: CGRect) -> (edge: CGFloat, cross: CGFloat) {
+            switch self {
+            case .right: return (r.minX, abs(r.midY - from.midY))
+            case .left: return (-r.maxX, abs(r.midY - from.midY))
+            case .down: return (r.minY, abs(r.midX - from.midX))
+            case .up: return (-r.maxY, abs(r.midX - from.midX))
+            }
+        }
+        return frames.indices.min { a, b in
+            let x = key(frames[a]), y = key(frames[b])
+            return abs(x.edge - y.edge) > 0.5 ? x.edge < y.edge : (abs(x.cross - y.cross) > 0.5 ? x.cross < y.cross : a < b)
+        }
+    }
 }
 
 /// One line between tiles that the user can move.
@@ -280,13 +302,19 @@ struct StackLayout {
         let valid = Set(ids), limit = max(1, min(4, capacity))
         if valid != lastIDs || limit != lastLimit { pinned.removeAll() }
         lastIDs = valid; lastLimit = limit
-        groups = groups.map { $0.filter { valid.contains($0) } }.filter { !$0.isEmpty }
+        // A window sits in one tile only, whatever the callers did before (the first place wins).
+        var seen = Set<Int>()
+        groups = groups.map { $0.filter { valid.contains($0) && seen.insert($0).inserted } }.filter { !$0.isEmpty }
         // A lower count merges the last tiles into the tile before them.
         while groups.count > limit {
             // The tile that stays keeps its showing window; the merged ones wait behind it.
             let last = groups.removeLast()
             groups[groups.count - 1].insert(contentsOf: last, at: 0)
         }
+        // A window coming back (un-minimised, shown again, out of full screen, tiled again) takes back its own
+        // place while there is a free tile, rather than arriving last. Several at once: in their old order.
+        let returning = ids.filter { !seen.contains($0) }.compactMap { id in rememberedTile[id].map { (id, $0) } }.sorted { $0.1 < $1.1 }
+        for (id, tile) in returning where groups.count < limit { groups.insert([id], at: min(tile, groups.count)) }
         // A free tile goes to a waiting window: the most recently used one of the largest stack.
         while groups.count < min(limit, ids.count) {
             guard let index = groups.indices.filter({ groups[$0].count > 1 && !groups[$0].contains(where: pinned.contains) })
@@ -345,11 +373,88 @@ struct StackLayout {
         groups[tile][index] = new; rememberedTile[new] = tile
         lastIDs.remove(old); lastIDs.insert(new)
     }
+    /// Takes a window out; its tile stays remembered so it comes back there (floating, then tiled again).
     mutating func remove(_ id: Int) {
         groups = groups.map { $0.filter { $0 != id } }.filter { !$0.isEmpty }
         lastIDs.remove(id)
     }
+    /// Drops the remembered place, so the window arrives as a new one (sent here from another screen).
+    mutating func forget(_ id: Int) { rememberedTile[id] = nil }
+    /// Drops every trace of windows that no longer exist.
+    mutating func prune(keeping alive: Set<Int>) {
+        groups = groups.map { $0.filter(alive.contains) }.filter { !$0.isEmpty }
+        rememberedTile = rememberedTile.filter { alive.contains($0.key) }
+        pinned.formIntersection(alive); lastIDs.formIntersection(alive)
+    }
     func tile(of id: Int) -> Int? { groups.firstIndex(where: { $0.contains(id) }) }
+
+    /// Native tabs are separate windows: switching tab hides one and shows another of the same app at the same
+    /// frame. Pairs each appearing window with a vanished window of the same app at about the same frame, nearest first.
+    static func heirs(appeared: [SlotWindow], vanished: [SlotWindow], tolerance: CGFloat = 6) -> [(old: Int, new: Int)] {
+        var free = vanished, pairs: [(old: Int, new: Int)] = []
+        for window in appeared {
+            func distance(_ other: SlotWindow) -> CGFloat {
+                max(abs(other.frame.minX - window.frame.minX), abs(other.frame.minY - window.frame.minY),
+                    abs(other.frame.width - window.frame.width), abs(other.frame.height - window.frame.height))
+            }
+            guard let index = free.indices.filter({ free[$0].pid == window.pid && free[$0].id != window.id && distance(free[$0]) <= tolerance })
+                    .min(by: { distance(free[$0]) < distance(free[$1]) }) else { continue }
+            pairs.append((free[index].id, window.id)); free.remove(at: index)
+        }
+        return pairs
+    }
+    /// Each new window takes exactly the place (tile and position in the stack) of the one it follows.
+    mutating func inherit(_ pairs: [(old: Int, new: Int)]) {
+        for pair in pairs where tile(of: pair.new) == nil && tile(of: pair.old) != nil {
+            if pinned.remove(pair.old) != nil { pinned.insert(pair.new) }
+            replace(pair.old, with: pair.new)
+        }
+    }
+}
+
+/// A window as the tab matcher sees it.
+struct SlotWindow: Equatable {
+    let id: Int
+    let pid: Int32
+    let frame: CGRect
+}
+
+/// Puts a tiled window back on its tile when something else moved it, without fighting the app:
+/// two scans off target in a row before acting, at most two attempts per target.
+struct DriftTracker {
+    private(set) var target: CGRect?
+    private(set) var misses = 0
+    private(set) var attempts = 0
+    static let maxAttempts = 2
+
+    /// Call once per scan. Returns true when the window should be placed again now.
+    mutating func step(target: CGRect, placed: Bool) -> Bool {
+        if self.target.map({ !DriftTracker.same($0, target) }) ?? true { self.target = target; misses = 0; attempts = 0 }
+        // Placed, or given up on this target: nothing pending (a pending miss asks for a scan at the next tick).
+        guard !placed, attempts < Self.maxAttempts else { misses = 0; return false }
+        misses += 1
+        guard misses >= 2, attempts < Self.maxAttempts else { return false }
+        misses = 0; attempts += 1
+        return true
+    }
+    /// Every attempt for this very target is spent: the app keeps the window elsewhere, it is not placed again.
+    func exhausted(for target: CGRect) -> Bool {
+        self.target.map { DriftTracker.same($0, target) } == true && attempts >= Self.maxAttempts
+    }
+    mutating func reset() { self = DriftTracker() }
+    /// Not checked this scan (floating, moving, being dragged): a pending miss is dropped, the attempts stay.
+    mutating func pause() { misses = 0 }
+    static func same(_ a: CGRect, _ b: CGRect, tolerance: CGFloat = 1) -> Bool {
+        abs(a.minX - b.minX) < tolerance && abs(a.minY - b.minY) < tolerance && abs(a.width - b.width) < tolerance && abs(a.height - b.height) < tolerance
+    }
+    /// A window that settles smaller than its tile (grid snapping, maximum size, fixed aspect ratio) sits in its middle.
+    static func centred(_ size: CGSize, in tile: CGRect) -> CGRect {
+        CGRect(x: (tile.midX - size.width / 2).rounded(), y: (tile.midY - size.height / 2).rounded(), width: size.width, height: size.height)
+    }
+    /// True when the window fits inside its tile (3 pt tolerance) but is smaller in at least one direction.
+    static func isSmaller(_ size: CGSize, than tile: CGRect) -> Bool {
+        size.width <= tile.width + 3 && size.height <= tile.height + 3 && (size.width < tile.width - 3 || size.height < tile.height - 3)
+    }
 }
 
 enum Easing {

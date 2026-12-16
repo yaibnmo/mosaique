@@ -14,19 +14,31 @@ extension NSColor {
 
 /// Converts between Accessibility coordinates (top-left origin) and Cocoa screen coordinates.
 enum ScreenSpace {
-    static var top: CGFloat { NSScreen.screens.first?.frame.maxY ?? 0 }
+    /// The primary screen's height. While displays reconfigure, `NSScreen.screens` can be briefly empty:
+    /// the last known value is kept rather than flipping every coordinate around 0.
+    static var top: CGFloat {
+        if let primary = NSScreen.screens.first, primary.frame.height > 0 { lastTop = primary.frame.maxY }
+        return lastTop
+    }
+    private static var lastTop: CGFloat = 0
     static func cocoa(_ r: CGRect) -> CGRect { CGRect(x: r.minX, y: top - r.maxY, width: r.width, height: r.height) }
     static func ax(_ r: CGRect) -> CGRect { CGRect(x: r.minX, y: top - r.maxY, width: r.width, height: r.height) }
     static func axPoint(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x, y: top - p.y) }
 }
 
+/// Spaces and Mission Control: every overlay is `.transient`, so Mission Control and Exposé hide it instead of
+/// leaving it in thumbnails (`.stationary` would keep it drawn at full size over the shrunk windows, misaligned).
+/// It stays on the Space where it was ordered in and slides away with it; the engine clears and redraws its overlays
+/// on Space changes. Overlays tied to tiled windows leave out `.fullScreenAuxiliary`: full-screen windows are never
+/// tiled, so they must not show over a full-screen app. Only notices (feedback for a shortcut) opt in, see `NoticeCenter`.
 class OverlayPanel: NSPanel {
+    static let windowBehavior: NSWindow.CollectionBehavior = [.transient, .ignoresCycle]
     init(level: Int = 0, mouse: Bool = false) {
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         self.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + level)
         isOpaque = false; backgroundColor = .clear; hasShadow = false
         hidesOnDeactivate = false; isReleasedWhenClosed = false; ignoresMouseEvents = !mouse
-        collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
+        collectionBehavior = OverlayPanel.windowBehavior
         animationBehavior = .none
     }
     override var canBecomeKey: Bool { false }
@@ -197,6 +209,8 @@ final class StackHUD: OverlayPanel {
     private let content = NSView()
     var onScroll: ((Int) -> Void)?
     var onChipDrag: ((Int, CGPoint, Bool) -> Void)?
+    /// A chip drag abandoned because the bar closed or changed under it: nothing is dropped.
+    var onChipDragCancel: ((Int) -> Void)?
     private(set) var chipButtons: [ChipButton] = []
     private(set) var actionButtons: [HUDActionButton] = []
 
@@ -217,7 +231,11 @@ final class StackHUD: OverlayPanel {
     func show(key: String, center: CGPoint, area: CGRect, tabs: [StackTab], actions: [BarAction]) {
         cancelClose()
         let wasOpen = isVisible && anchorKey == key
+        // A chip dragged in the bar of another window has nothing left to drop on.
+        if anchorKey != key { cancelChipDrag() }
         anchorKey = key
+        // The shrink of a closing bar is kept by its fill mode: it must never outlive the close.
+        content.layer?.removeAnimation(forKey: "close")
         render(center: center, area: area, tabs: tabs, actions: actions, force: true)
         guard !wasOpen else { return }
         opened = Date()
@@ -270,9 +288,10 @@ final class StackHUD: OverlayPanel {
     func scheduleClose(after delay: TimeInterval = 0.35) {
         cancelClose()
         let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            // Stay open while the pointer is over the bar or a chip is being dragged.
-            if self.frame.contains(NSEvent.mouseLocation) || NSEvent.pressedMouseButtons != 0 { self.scheduleClose(); return }
+            guard let self, self.isVisible, self.anchorKey != nil else { return }
+            // Stay open while the pointer is over the bar or one of its chips is being dragged
+            // (not for any button held elsewhere, which used to keep it open indefinitely).
+            if self.frame.contains(NSEvent.mouseLocation) || self.draggedChip != nil { self.scheduleClose(); return }
             self.dismiss()
         }
         closeWork = work
@@ -281,19 +300,33 @@ final class StackHUD: OverlayPanel {
     func cancelClose() { closeWork?.cancel(); closeWork = nil }
     func dismiss(animated: Bool = true) {
         cancelClose()
+        cancelChipDrag()
+        pendingRender = nil
         guard isVisible else { anchorKey = nil; return }
         anchorKey = nil; signature = ""
-        guard animated else { orderOut(nil); return }
+        guard animated else { content.layer?.removeAnimation(forKey: "close"); orderOut(nil); return }
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.12
             animator().alphaValue = 0
-        }, completionHandler: { [weak self] in if self?.anchorKey == nil { self?.orderOut(nil) } })
+        }, completionHandler: { [weak self] in
+            // Shown again meanwhile: the new opening owns the bar.
+            guard let self, self.anchorKey == nil else { return }
+            self.orderOut(nil); self.content.layer?.removeAnimation(forKey: "close")
+        })
         let scale = CABasicAnimation(keyPath: "transform")
         scale.toValue = CATransform3DMakeScale(0.97, 0.97, 1); scale.duration = 0.12; scale.fillMode = .forwards; scale.isRemovedOnCompletion = false
         content.layer?.add(scale, forKey: "close")
     }
+    /// The chip being dragged, if any: the bar neither closes nor rebuilds under it.
+    var draggedChip: ChipButton? { chipButtons.first { $0.isDragging } }
+    private func cancelChipDrag() { chipButtons.forEach { $0.cancelDrag() }; reorderIDs = nil }
+    /// A drag that ended away from the bar closes it like a pointer leaving it.
+    fileprivate func chipDragEnded() {
+        if let pending = pendingRender { pendingRender = nil; render(center: pending.center, area: pending.area, tabs: pending.tabs, actions: pending.actions, force: false) }
+        if !frame.contains(NSEvent.mouseLocation) { scheduleClose() }
+    }
     override func mouseEntered(with event: NSEvent) { cancelClose() }
-    override func mouseExited(with event: NSEvent) { if NSEvent.pressedMouseButtons == 0 { scheduleClose() } }
+    override func mouseExited(with event: NSEvent) { if draggedChip == nil { scheduleClose() } }
     override func scrollWheel(with event: NSEvent) {
         guard !chipButtons.isEmpty else { return }
         let delta = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) ? event.scrollingDeltaX : event.scrollingDeltaY
@@ -301,7 +334,11 @@ final class StackHUD: OverlayPanel {
         if event.phase == [] || event.phase == .began || abs(delta) > 12 { onScroll?(delta > 0 ? -1 : 1) }
     }
 
+    private var pendingRender: (center: CGPoint, area: CGRect, tabs: [StackTab], actions: [BarAction])?
     private func render(center: CGPoint, area: CGRect, tabs: [StackTab], actions: [BarAction], force: Bool) {
+        // Rebuilding would pull the dragged chip out from under the pointer: the refresh waits for the drop.
+        if draggedChip != nil { pendingRender = (center, area, tabs, actions); return }
+        pendingRender = nil
         let next = tabs.map { "\($0.id):\($0.selected):\($0.title)" }.joined(separator: "|") + "#" + actions.map { "\($0.title)\($0.enabled)" }.joined(separator: "|")
         let stacked = tabs.count > 1
         let size = CGSize(width: Self.size.width, height: Self.size.height + (stacked ? Self.stackRow : 0))
@@ -339,6 +376,9 @@ final class StackHUD: OverlayPanel {
                 chip.rowContains = { [weak self] point in self?.frame.insetBy(dx: 0, dy: -8).contains(point) ?? false }
                 chip.onReorderPreview = { [weak self, weak chip] x in if let chip { self?.previewReorder(chip, screenX: x) } }
                 chip.onReorderCommit = { [weak self] in self?.commitReorder() }
+                // Not reported through `onChipDrag`, which would treat it as a move over whatever lies under the pointer.
+                chip.onDragCancel = { [weak self] in DropHighlight.hideAll(); self?.onChipDragCancel?(tab.id) }
+                chip.onDragEnd = { [weak self] in self?.chipDragEnded() }
                 chip.frame = CGRect(x: x, y: 3, width: chip.preferredWidth, height: 24)
                 row.addSubview(chip); chipButtons.append(chip); x += chip.preferredWidth + 2
             }
@@ -405,11 +445,15 @@ final class ChipButton: NSView {
     var onReorderPreview: ((CGFloat) -> Void)?
     var onReorderCommit: (() -> Void)?
     var rowContains: ((CGPoint) -> Bool)?
+    var onDragCancel: (() -> Void)?
+    var onDragEnd: (() -> Void)?
     private var ghostPanel: OverlayPanel?
     private var grabOffset = CGPoint.zero
-    override func mouseDown(with event: NSEvent) { downPoint = event.locationInWindow; dragging = false }
+    var isDragging: Bool { dragging }
+    override func mouseDown(with event: NSEvent) { cancelDrag(); downPoint = event.locationInWindow }
     override func mouseDragged(with event: NSEvent) {
         let screenPoint = NSEvent.mouseLocation
+        guard downPoint != nil else { return }
         if !dragging {
             guard let downPoint, hypot(event.locationInWindow.x - downPoint.x, event.locationInWindow.y - downPoint.y) > 4 else { return }
             dragging = true
@@ -440,18 +484,37 @@ final class ChipButton: NSView {
         }
     }
     override func mouseUp(with event: NSEvent) {
+        guard downPoint != nil else { return }
         defer { downPoint = nil }
         guard dragging else {
             if bounds.contains(convert(event.locationInWindow, from: nil)), guardian() { tab.action() }
             return
         }
-        dragging = false
-        NSCursor.pop()
+        endDrag()
         let point = NSEvent.mouseLocation
-        ghostPanel?.orderOut(nil); ghostPanel = nil
-        alphaValue = 1
         if rowContains?(point) == true { onDrag?(point, true); onReorderCommit?() }
         else { onDrag?(point, true) }
+        onDragEnd?()
+    }
+    /// Removes the ghost and gives the cursor back; safe to call at any time.
+    private func endDrag() {
+        guard dragging else { return }
+        dragging = false
+        NSCursor.pop()
+        ghostPanel?.orderOut(nil); ghostPanel = nil
+        alphaValue = 1
+    }
+    /// Abandons a drag in progress without dropping anything (the bar closed or was rebuilt).
+    func cancelDrag() {
+        downPoint = nil
+        guard dragging else { return }
+        endDrag()
+        onDragCancel?()
+    }
+    // Rebuilt or closed with the bar: never leave the ghost on screen or the closed hand pushed.
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil { cancelDrag() }
+        super.viewWillMove(toWindow: newWindow)
     }
 }
 
@@ -537,30 +600,52 @@ final class HUDArrow: NSButton {
 final class DecorationPanel: OverlayPanel {
     private let view = DecorationView()
     private var blurView: NSVisualEffectView?
+    /// What the blur mask was last drawn for: rebuilding it is costly and renders come at every engine refresh.
+    private var maskKey: (holes: [CGRect], size: CGSize)?
+    /// Whether the veil is meant to be on screen; bumping `fade` makes older fade completions stale.
+    private var wanted = false
+    private var fade = 0
     init() { super.init(); contentView = view; setAccessibilityElement(false) }
     func render(screen: CGRect, holes: [CGRect], dim: Double, outlines: [CGRect], color: NSColor, width: Double, blur: Bool) {
-        guard dim > 0 || !outlines.isEmpty else {
-            if isVisible { NSAnimationContext.runAnimationGroup({ $0.duration = 0.15; animator().alphaValue = 0 }, completionHandler: { [weak self] in if self?.alphaValue == 0 { self?.orderOut(nil) } }) }
-            return
-        }
+        guard (dim > 0 || !outlines.isEmpty), screen.width > 0, screen.height > 0 else { fadeOut(); return }
         if frame != screen { setFrame(screen, display: false) }
         let local = { (r: CGRect) in r.offsetBy(dx: -screen.minX, dy: -screen.minY) }
-        let changed = view.holes != holes.map(local) || view.dim != dim || view.outlines != outlines.map(local) || view.color != color || view.lineWidth != width
-        view.holes = holes.map(local); view.outlines = outlines.map(local)
+        let localHoles = holes.map(local), localOutlines = outlines.map(local)
+        let changed = view.holes != localHoles || view.dim != dim || view.outlines != localOutlines || view.color != color || view.lineWidth != width
+        view.holes = localHoles; view.outlines = localOutlines
         view.dim = dim; view.color = color; view.lineWidth = width
-        view.frame = CGRect(origin: .zero, size: screen.size)
+        if view.frame.size != screen.size { view.frame = CGRect(origin: .zero, size: screen.size) }
         if blur && dim > 0 {
             let backdrop = blurView ?? NSVisualEffectView()
-            backdrop.material = .fullScreenUI; backdrop.blendingMode = .behindWindow; backdrop.state = .active
-            backdrop.frame = view.bounds; backdrop.maskImage = view.mask()
-            if blurView == nil { view.addSubview(backdrop, positioned: .below, relativeTo: nil); blurView = backdrop }
-        } else { blurView?.removeFromSuperview(); blurView = nil }
+            if blurView == nil {
+                backdrop.material = .fullScreenUI; backdrop.blendingMode = .behindWindow; backdrop.state = .active
+                view.addSubview(backdrop, positioned: .below, relativeTo: nil); blurView = backdrop; maskKey = nil
+            }
+            if backdrop.frame != view.bounds { backdrop.frame = view.bounds }
+            if maskKey?.holes != localHoles || maskKey?.size != screen.size {
+                backdrop.maskImage = view.mask(); maskKey = (localHoles, screen.size)
+            }
+        } else { blurView?.removeFromSuperview(); blurView = nil; maskKey = nil }
         if changed { view.needsDisplay = true }
-        if !isVisible || alphaValue < 1 {
-            if !isVisible { alphaValue = 0; orderFrontRegardless() }
-            NSAnimationContext.runAnimationGroup { $0.duration = 0.15; animator().alphaValue = 1 }
-        }
+        fadeIn()
     }
+    /// Ordered in and fading to 1; a fade-out in progress is overtaken, so the veil never sits ordered in at 0.
+    private func fadeIn() {
+        guard !wanted || !isVisible else { return }
+        wanted = true; fade += 1
+        if !isVisible { alphaValue = 0; orderFrontRegardless() }
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.15; animator().alphaValue = 1 }
+    }
+    private func fadeOut() {
+        guard wanted else { return }
+        wanted = false; fade += 1
+        let token = fade
+        NSAnimationContext.runAnimationGroup({ $0.duration = 0.15; animator().alphaValue = 0 }, completionHandler: { [weak self] in
+            guard let self, self.fade == token, !self.wanted else { return }
+            self.orderOut(nil)
+        })
+    }
+    override func close() { wanted = false; fade += 1; super.close() }
 }
 private final class DecorationView: NSView {
     var holes: [CGRect] = [], outlines: [CGRect] = []
@@ -568,11 +653,13 @@ private final class DecorationView: NSView {
     var color = NSColor.controlAccentColor
     var lineWidth: CGFloat = 3
     func mask() -> NSImage {
-        NSImage(size: bounds.size, flipped: false) { rect in
+        // The image may be redrawn lazily: it keeps the holes it was made for.
+        let holes = self.holes
+        return NSImage(size: bounds.size, flipped: false) { rect in
             NSColor.white.setFill(); rect.fill()
             NSGraphicsContext.current?.compositingOperation = .copy
             NSColor.clear.setFill()
-            for hole in self.holes { NSBezierPath(roundedRect: hole, xRadius: 10, yRadius: 10).fill() }
+            for hole in holes { NSBezierPath(roundedRect: hole, xRadius: 10, yRadius: 10).fill() }
             return true
         }
     }
@@ -610,7 +697,8 @@ final class GlowPanel: OverlayPanel {
         bar.backgroundColor = color.cgColor
         bar.shadowColor = color.cgColor; bar.shadowOpacity = 0.7; bar.shadowRadius = 6; bar.shadowOffset = .zero
         if !isVisible {
-            setFrame(frame, display: false); layoutBar(); alphaValue = 0; orderFrontRegardless()
+            // Appearing: the bar takes its size at once instead of sliding from where it was last hidden.
+            setFrame(frame, display: false); layoutBar(animated: false); alphaValue = 0; orderFrontRegardless()
             NSAnimationContext.runAnimationGroup { $0.duration = 0.2; animator().alphaValue = 1 }
             return
         }
@@ -623,9 +711,9 @@ final class GlowPanel: OverlayPanel {
         }
         layoutBar(size: frame.size)
     }
-    private func layoutBar(size: CGSize? = nil) {
+    private func layoutBar(size: CGSize? = nil, animated: Bool = true) {
         let s = size ?? frame.size
-        CATransaction.begin(); CATransaction.setAnimationDuration(0.5)
+        CATransaction.begin(); CATransaction.setAnimationDuration(0.5); CATransaction.setDisableActions(!animated)
         CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.32, 0.72, 0, 1))
         bar.frame = CGRect(x: 14, y: 14, width: s.width - 28, height: 3)
         CATransaction.commit()
@@ -649,15 +737,19 @@ final class CleanSpacePanel: OverlayPanel {
         container.name = "container"
     }
     private var container: CALayer? { contentView?.layer?.sublayers?.first { $0.name == "container" } }
+    /// Bumped by every close and open: an opening that finishes after a new close must not order the panel out.
+    private var phase = 0
     /// `screen` and `window` are in Cocoa coordinates.
     func close(screen: CGRect, around window: CGRect, color: NSColor) {
+        guard screen.width > 0, screen.height > 0 else { return }
+        phase += 1
         setFrame(screen, display: false)
         let local = window.offsetBy(dx: -screen.minX, dy: -screen.minY)
         let meet = min(max(local.midX, 0), screen.width)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
         container?.frame = CGRect(origin: .zero, size: screen.size)
         updateHole(local, size: screen.size)
         left.backgroundColor = color.cgColor; right.backgroundColor = color.cgColor
-        CATransaction.begin(); CATransaction.setDisableActions(true)
         left.frame = CGRect(x: 0, y: 0, width: 0, height: screen.height)
         right.frame = CGRect(x: screen.width, y: 0, width: 0, height: screen.height)
         CATransaction.commit()
@@ -671,7 +763,10 @@ final class CleanSpacePanel: OverlayPanel {
     func follow(window: CGRect) {
         guard isVisible else { return }
         let local = window.offsetBy(dx: -frame.minX, dy: -frame.minY)
+        // The hole tracks the window as the engine reports it; an implicit 0.25 s path animation would lag behind.
+        CATransaction.begin(); CATransaction.setDisableActions(true)
         updateHole(local, size: frame.size)
+        CATransaction.commit()
     }
     func color(_ color: NSColor) { left.backgroundColor = color.cgColor; right.backgroundColor = color.cgColor }
     private func updateHole(_ rect: CGRect, size: CGSize) {
@@ -682,10 +777,12 @@ final class CleanSpacePanel: OverlayPanel {
     }
     func open() {
         guard isVisible else { return }
+        phase += 1
+        let token = phase
         let width = frame.width
         CATransaction.begin(); CATransaction.setAnimationDuration(0.38)
         CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.4, 0, 0.2, 1))
-        CATransaction.setCompletionBlock { [weak self] in self?.orderOut(nil) }
+        CATransaction.setCompletionBlock { [weak self] in if let self, self.phase == token { self.orderOut(nil) } }
         left.frame = CGRect(x: 0, y: 0, width: 0, height: frame.height)
         right.frame = CGRect(x: width, y: 0, width: 0, height: frame.height)
         CATransaction.commit()
@@ -698,8 +795,12 @@ final class CleanSpacePanel: OverlayPanel {
 final class DropHighlight: OverlayPanel {
     private let label = NSTextField(labelWithString: "")
     private let pill = NSView()
+    private static let all = NSHashTable<DropHighlight>.weakObjects()
+    /// Clears every drop target, e.g. when a chip drag is abandoned.
+    static func hideAll() { all.allObjects.forEach { $0.hide() } }
     override init(level: Int = 0, mouse: Bool = false) {
         super.init(level: 3, mouse: false)
+        Self.all.add(self)
         let view = NSView(); view.wantsLayer = true
         view.layer?.cornerRadius = 12; view.layer?.borderWidth = 3
         contentView = view
@@ -736,18 +837,28 @@ struct Notice {
 }
 
 /// The volume-style HUD: 200 × 170, radius 22, 72 pt above the bottom of the usable area. Shown 2.6 s.
+/// One panel, reused: a new notice replaces the one on screen, and only the newest one's timers act on it.
 final class NoticeCenter {
     static let shared = NoticeCenter()
-    private var panel: OverlayPanel?
+    private lazy var panel: OverlayPanel = {
+        let panel = OverlayPanel(level: 4)
+        panel.hasShadow = true
+        // Feedback for a shortcut: it shows on whichever Space the user is on, a full-screen app's included.
+        panel.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle, .fullScreenAuxiliary]
+        return panel
+    }()
     private var hideWork: DispatchWorkItem?
     private var counter = 0
     /// `area` is the usable area (visible frame) of the screen, in Cocoa coordinates.
     func show(_ notice: Notice, on area: CGRect) {
+        // The screen may have gone between the request and now: fall back to the main screen.
+        let screens = NSScreen.screens
+        let area = screens.contains(where: { $0.frame.intersects(area) }) && area.width > 0 ? area
+            : (NSScreen.main ?? screens.first)?.visibleFrame ?? .zero
+        guard area.width > 0, area.height > 0 else { return }
         counter += 1
         let token = counter
         hideWork?.cancel()
-        panel?.orderOut(nil)
-        let panel = OverlayPanel(level: 4)
         let width: CGFloat = 200
         let content = NSView(frame: CGRect(x: 0, y: 0, width: width, height: 170))
         content.wantsLayer = true
@@ -771,8 +882,9 @@ final class NoticeCenter {
         title.frame = CGRect(x: 18, y: height - 18 - 62 - 6 - titleHeight, width: textWidth, height: titleHeight)
         message.frame = CGRect(x: 18, y: title.frame.minY - 6 - messageHeight, width: textWidth, height: messageHeight)
         [icon, title, message].forEach(content.addSubview)
+        let panel = self.panel
         panel.contentView = content
-        panel.hasShadow = true
+        panel.setAccessibilityLabel(notice.message.isEmpty ? notice.title : notice.title + ". " + notice.message)
         let target = CGRect(x: area.midX - width / 2, y: area.minY + 72, width: width, height: height)
         panel.setFrame(target.offsetBy(dx: 0, dy: -8), display: true)
         panel.alphaValue = 0
@@ -782,10 +894,12 @@ final class NoticeCenter {
             panel.animator().alphaValue = 1; panel.animator().setFrame(target, display: true)
         }
         if notice.sound { NSSound.beep() }
-        self.panel = panel
-        let work = DispatchWorkItem { [weak self, weak panel] in
-            guard let self, let panel, self.counter == token else { return }
-            NSAnimationContext.runAnimationGroup({ $0.duration = 0.25; panel.animator().alphaValue = 0 }, completionHandler: { panel.orderOut(nil) })
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.counter == token else { return }
+            NSAnimationContext.runAnimationGroup({ $0.duration = 0.25; panel.animator().alphaValue = 0 }, completionHandler: { [weak self] in
+                // A newer notice took the panel during the fade.
+                if self?.counter == token { panel.orderOut(nil) }
+            })
         }
         hideWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.6, execute: work)
@@ -795,26 +909,36 @@ final class NoticeCenter {
 /// "Focus · ⌃⌥Z pour revenir": a pill at the bottom of the zoomed window, gone after 2.6 s.
 final class FocusTag {
     static let shared = FocusTag()
-    private var panel: OverlayPanel?
+    private lazy var panel = OverlayPanel(level: 4)
+    private var counter = 0
     func show(on window: CGRect, text: String = "Focus · ⌃⌥Z pour revenir") {
-        panel?.orderOut(nil)
+        counter += 1
+        let token = counter
         let label = NSTextField(labelWithString: text)
         label.font = .systemFont(ofSize: 11.5, weight: .medium); label.textColor = .white
         label.sizeToFit()
         let size = CGSize(width: label.frame.width + 20, height: label.frame.height + 8)
-        let panel = OverlayPanel(level: 4)
         let view = NSView(frame: CGRect(origin: .zero, size: size))
         view.wantsLayer = true; view.layer?.backgroundColor = NSColor(hex: 0x18181C, alpha: 0.78).cgColor; view.layer?.cornerRadius = size.height / 2
         label.frame.origin = CGPoint(x: 10, y: 4); view.addSubview(label)
+        let panel = self.panel
         panel.contentView = view
         panel.setFrame(CGRect(x: window.midX - size.width / 2, y: window.minY + 14, width: size.width, height: size.height), display: true)
+        // The previous tag's 0.8 s fade may still run: a direct set would not stop it, a zero-length animation replaces it.
+        NSAnimationContext.runAnimationGroup { $0.duration = 0; panel.animator().alphaValue = 1 }
         panel.orderFrontRegardless()
-        self.panel = panel
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak panel] in
-            NSAnimationContext.runAnimationGroup({ $0.duration = 0.8; panel?.animator().alphaValue = 0 }, completionHandler: { panel?.orderOut(nil) })
+        // Only the newest tag fades: an older delay must not dim a tag shown since.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
+            guard let self, self.counter == token else { return }
+            NSAnimationContext.runAnimationGroup({ $0.duration = 0.8; panel.animator().alphaValue = 0 }, completionHandler: { [weak self] in
+                if self?.counter == token { panel.orderOut(nil) }
+            })
         }
     }
-    func hide() { panel?.orderOut(nil) }
+    func hide() {
+        counter += 1
+        panel.orderOut(nil)
+    }
 }
 
 // MARK: - Tidy sweep and chime
@@ -825,6 +949,8 @@ final class TidySweep {
     private var panels: [OverlayPanel] = []
     /// `screen` and `tiles` are in Cocoa coordinates.
     func play(screen: CGRect, tiles: [CGRect], color: NSColor) {
+        // A screen caught mid-reconfiguration has no size: the timings below divide by its width.
+        guard screen.width > 0, screen.height > 0 else { return }
         let panel = OverlayPanel(level: 5)
         panel.setFrame(screen, display: false)
         let view = NSView(frame: CGRect(origin: .zero, size: screen.size)); view.wantsLayer = true
@@ -879,7 +1005,7 @@ enum Chime {
             samples[i] = Int16(max(-1, min(1, value * 0.16 * attack)) * Double(Int16.max))
         }
         var data = Data()
-        func append<T>(_ value: T) { var v = value; data.append(Data(bytes: &v, count: MemoryLayout<T>.size)) }
+        func append<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
         data.append("RIFF".data(using: .ascii)!); append(UInt32(36 + count * 2)); data.append("WAVEfmt ".data(using: .ascii)!)
         append(UInt32(16)); append(UInt16(1)); append(UInt16(1)); append(UInt32(rate)); append(UInt32(rate * 2)); append(UInt16(2)); append(UInt16(16))
         data.append("data".data(using: .ascii)!); append(UInt32(count * 2))

@@ -57,7 +57,7 @@ enum TourFeatures {
         id: "swap", symbol: "arrow.left.arrow.right", title: "Échanger deux fenêtres",
         summary: "La fenêtre active change de place avec sa voisine, et prend sa taille.",
         keys: ["⌃", "⌥", "← →"], howKeys: "⌃⌥ et une flèche échange la fenêtre active avec sa voisine dans cette direction.",
-        howMouse: "Maintiens ⌘ et glisse une fenêtre par sa barre de titre sur une autre.") { input in
+        howMouse: "Glisse une fenêtre par sa barre de titre sur une autre.") { input in
         let b = TourScriptBuilder()
         if input == .keyboard {
             b.press(["⌃", "⌥", "→"], "Échanger à droite") { $0.swap(1, 2) }
@@ -65,7 +65,7 @@ enum TourFeatures {
             b.press(["⌃", "⌥", "↓"], "Échanger en dessous") { $0.swap(1, 3) }
             b.press(["⌃", "⌥", "←"], "Échanger à gauche") { $0.swap(1, 2) }
             b.hideKeys()
-        } else { cmdDrag(b, id: 3, onto: 2) }
+        } else { dragSwap(b, id: 3, onto: 2) }
         return b.build("swap-\(input)", .base(active: input == .keyboard ? 1 : 3))
     }
 
@@ -98,9 +98,9 @@ enum TourFeatures {
 
     static let drag = TourFeature(
         id: "drag", symbol: "hand.draw", title: "Glisser pour échanger",
-        summary: "Maintiens ⌘ et glisse une fenêtre sur une autre. Un simple glisser ne range jamais rien.",
-        keys: ["⌘", "glisser"], howKeys: "Au clavier, ⌃⌥ et une flèche fait le même échange.",
-        howMouse: "Maintiens ⌘, glisse la fenêtre par sa barre de titre et lâche-la sur une autre : la case est mise en évidence.") { input in
+        summary: "Glisse une fenêtre sur une autre : elles échangent leurs places. Lâchée sur sa propre case, elle y revient.",
+        keys: ["glisser"], howKeys: "Au clavier, ⌃⌥ et une flèche fait le même échange.",
+        howMouse: "Glisse la fenêtre par sa barre de titre et lâche-la sur une autre : la case est mise en évidence. Maintiens ⌥ pour l’ajouter à la pile.") { input in
         let b = TourScriptBuilder()
         if input == .keyboard {
             b.press(["⌃", "⌥", "←"], "Échanger à gauche") { $0.swap(2, 1) }
@@ -113,14 +113,16 @@ enum TourFeatures {
             b.then(0, nil) { $0.cursor = CGPoint(x: 240, y: 150) }
             b.move(grab, after: 0.3)
             b.then(0.6, .tourQuick) { $0.pressing = true; $0.dragging = true }
-            b.then(0.15, .easeInOut(duration: 0.7)) { $0.cursor = CGPoint(x: l.midX, y: l.midY - 30); $0.set(2, tr.offsetBy(dx: l.midX - grab.x, dy: l.midY - 30 - grab.y)) }
-            b.then(0.8, .tourQuick) { $0.pressing = false }
-            b.then(0.02, .tourWindow) { $0.set(2, tr); $0.dragging = false; $0.toast = "Un simple glisser ne range jamais rien. Maintiens ⌘ pour échanger." }
+            // Dropped on its own tile: it simply goes back.
+            let own = CGPoint(x: tr.midX - 30, y: tr.midY)
+            b.then(0.15, .easeInOut(duration: 0.6)) { $0.cursor = own; $0.set(2, tr.offsetBy(dx: own.x - grab.x, dy: own.y - grab.y)) }
+            b.then(0.6, .tourQuick) { $0.pressing = false }
+            b.then(0.02, .tourWindow) { $0.set(2, tr); $0.dragging = false }
             b.move(grab, after: 0.9)
-            b.then(0.7, .tourQuick) { $0.toast = nil; $0.badge = "⌘"; $0.pressing = true; $0.dragging = true }
+            b.then(0.7, .tourQuick) { $0.pressing = true; $0.dragging = true }
             b.then(0.25, .easeInOut(duration: 0.7)) { $0.cursor = CGPoint(x: l.midX, y: l.midY - 30); $0.set(2, tr.offsetBy(dx: l.midX - grab.x, dy: l.midY - 30 - grab.y)); $0.drop = 1 }
             b.poster()
-            b.then(0.9, .tourQuick) { $0.pressing = false; $0.badge = nil; $0.drop = nil }
+            b.then(0.9, .tourQuick) { $0.pressing = false; $0.drop = nil }
             b.then(0.02, .tourWindow) { $0.set(2, l); $0.set(1, tr); $0.dragging = false }
             b.move(CGPoint(x: 230, y: 130), after: 0.6)
         }
@@ -446,17 +448,17 @@ enum TourFeatures {
         return b.build("activity-\(input)", s)
     }
 
-    /// ⌘-drag `id` by its title bar onto `target`; both trade places with the window spring.
-    private static func cmdDrag(_ b: TourScriptBuilder, id: Int, onto target: Int) {
+    /// Drag `id` by its title bar onto `target`; both trade places with the window spring.
+    private static func dragSwap(_ b: TourScriptBuilder, id: Int, onto target: Int) {
         let from = TourDemoState.base().frame(id), to = TourDemoState.base().frame(target)
         let grab = CGPoint(x: from.midX, y: from.minY + 3)
         let drop = CGPoint(x: to.midX, y: to.midY - 10)
         b.then(0, nil) { $0.cursor = CGPoint(x: 120, y: 150) }
         b.move(grab, after: 0.3)
-        b.then(0.6, .tourQuick) { $0.badge = "⌘"; $0.pressing = true; $0.dragging = true }
+        b.then(0.6, .tourQuick) { $0.pressing = true; $0.dragging = true }
         b.then(0.3, .easeInOut(duration: 0.75)) { $0.cursor = drop; $0.set(id, from.offsetBy(dx: drop.x - grab.x, dy: drop.y - grab.y)); $0.drop = target }
         b.poster()
-        b.then(0.9, .tourQuick) { $0.pressing = false; $0.badge = nil; $0.drop = nil }
+        b.then(0.9, .tourQuick) { $0.pressing = false; $0.drop = nil }
         b.then(0.02, .tourWindow) { $0.set(id, to); $0.set(target, from); $0.dragging = false }
         b.move(CGPoint(x: to.midX, y: to.maxY - 20), after: 0.6)
     }
@@ -469,12 +471,15 @@ struct TourKeycaps: View {
     var size: CGFloat = 11
     @Environment(\.colorScheme) private var scheme
     var body: some View {
+        let fill: Color = scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)
         HStack(spacing: 2) {
             ForEach(Array(keys.enumerated()), id: \.offset) { _, k in
-                Text(k).font(.system(size: size, weight: .medium)).lineLimit(1).fixedSize()
-                    .padding(.horizontal, k.count > 1 ? 4 : 0)
+                let label: String = KeyboardLayout.keycap(k)
+                let padding: CGFloat = label.count > 1 ? 4 : 0
+                Text(label).font(.system(size: size, weight: .medium)).lineLimit(1).fixedSize()
+                    .padding(.horizontal, padding)
                     .frame(minWidth: size * 2, minHeight: size * 1.55)
-                    .background(RoundedRectangle(cornerRadius: 4).fill(scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)))
+                    .background(RoundedRectangle(cornerRadius: 4).fill(fill))
             }
         }
         .foregroundStyle(TourPalette(scheme).text2)
@@ -551,7 +556,7 @@ struct TourFeatureDetail: View {
                     Text(f.summary).font(.system(size: 13.5)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: input == .keyboard ? "keyboard" : "cursorarrow.rays").font(.system(size: 13, weight: .medium)).foregroundStyle(Color.tourAccent).frame(width: 18)
-                        Text(input == .keyboard ? f.howKeys : f.howMouse).font(.system(size: 12.5)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true)
+                        Text(input == .keyboard ? KeyboardLayout.localized(f.howKeys) : f.howMouse).font(.system(size: 12.5)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
                         if input == .keyboard && !f.keys.isEmpty { TourKeycaps(keys: f.keys, size: 11) }
                     }

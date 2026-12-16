@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import ServiceManagement
 
 // Pages General, Layout, Highlight, Mouse and Keyboard, laid out like the reference's screenshots.
 
@@ -17,6 +18,12 @@ struct SettingsGeneralPage: SettingsThemed {
     private var login: Binding<Bool> {
         Binding(get: { engine.loginEnabled }, set: { engine.setLogin($0) })
     }
+    /// The engine's message after a change; otherwise the live status, which can change in System Settings.
+    private var loginHint: String {
+        if !engine.loginMessage.isEmpty { return engine.loginMessage }
+        if SMAppService.mainApp.status == .requiresApproval { return "À approuver dans Réglages Système : clique sur « Éléments de connexion… »." }
+        return "Lance Mosaïque à l’ouverture de ta session."
+    }
     private let backgrounds: [(id: String, name: String, hex: UInt32)] = [("graphite", "Graphite", 0x2A2A2D), ("stone", "Pierre", 0x6E6C68), ("mist", "Brume", 0xD9D8D4)]
 
     var body: some View {
@@ -25,9 +32,9 @@ struct SettingsGeneralPage: SettingsThemed {
                 SettingsRow(label: "Rangement automatique", hint: "Range les fenêtres quand elles s’ouvrent et se ferment.", anchor: "general.tiling") {
                     SettingsSwitch(isOn: tiling)
                 }
-                SettingsRow(label: "Ouvrir à la connexion", hint: engine.loginMessage.isEmpty ? "Lance Mosaïque à l’ouverture de ta session." : engine.loginMessage, anchor: "general.login") {
+                SettingsRow(label: "Ouvrir à la connexion", hint: loginHint, anchor: "general.login") {
                     HStack(spacing: 10) {
-                        Button("Éléments de connexion…") { engine.openLoginItems() }.buttonStyle(SettingsButtonStyle())
+                        Button("Éléments de connexion…") { SMAppService.openSystemSettingsLoginItems() }.buttonStyle(SettingsButtonStyle())
                         SettingsSwitch(isOn: login)
                     }
                 }
@@ -45,7 +52,7 @@ struct SettingsGeneralPage: SettingsThemed {
                                 SettingsIconButton(style: style, on: engine.iconStyle == style.id) {
                                     engine.iconStyle = style.id
                                     IconStyles.apply(style.id)
-                                                                    }
+                                }
                             }
                         }
                     }
@@ -60,7 +67,8 @@ struct SettingsGeneralPage: SettingsThemed {
             }
 
             SettingsGroup(title: "Autorisation") {
-                SettingsRow(label: "Accès Accessibilité", hint: "Permet à Mosaïque de déplacer et redimensionner les fenêtres. Il ne lit jamais ce qu’elles contiennent.", anchor: "general.access") {
+                SettingsRow(label: "Accès Accessibilité", hint: engine.trusted ? "Permet à Mosaïque de déplacer et redimensionner les fenêtres. Il ne lit jamais ce qu’elles contiennent."
+                                                                               : "Déjà cochée dans la liste après une mise à jour ? Retire Mosaïque avec « − », puis autorise-la à nouveau.", anchor: "general.access") {
                     if engine.trusted {
                         HStack(spacing: 5) {
                             Image(systemName: "checkmark.circle.fill").font(.system(size: 12))
@@ -153,18 +161,24 @@ struct SettingsLayoutPage: SettingsThemed {
             }
 
             SettingsGroup(title: "Quand un écran est plein", anchor: "layout.full") {
-                SettingsRadioRow(label: "Empiler dans la case active", hint: "Une nouvelle fenêtre rejoint la case où tu es, par-dessus. Passe de l’une à l’autre avec ⌃⌥` ou la poignée.", on: engine.whenFull == "stack") { engine.whenFull = "stack" }
+                SettingsRadioRow(label: "Empiler dans la case active", hint: KeyboardLayout.localized("Une nouvelle fenêtre rejoint la case où tu es, par-dessus. Passe de l’une à l’autre avec ⌃⌥` ou la poignée."), on: engine.whenFull == "stack") { engine.whenFull = "stack" }
                 SettingsRadioRow(label: "Flotter au milieu", hint: "Une nouvelle fenêtre flotte au milieu jusqu’à ce qu’il y ait de la place.", on: engine.whenFull == "float") { engine.whenFull = "float" }
             }
 
+            SettingsGroup {
+                SettingsRow(label: "Glisser pour échanger", hint: "Lâche une fenêtre sur une autre case : elles échangent leurs places. Maintiens ⌥ pour l’ajouter à la pile. Désactivé, il faut maintenir ⌘.", anchor: "layout.drag") {
+                    SettingsSwitch(isOn: $engine.dragSwaps)
+                }
+            }
+
             SettingsGroup(title: "Déplacer vers un écran plein", anchor: "layout.move") {
-                SettingsRadioRow(label: "Échanger les places", hint: "⌃⌥ + flèche ou Écran suivant échange la fenêtre avec celle où elle arrive.", on: engine.moveIntoFull == "swap") { engine.moveIntoFull = "swap" }
+                SettingsRadioRow(label: "Échanger les places", hint: "⌃⌥ + flèche, Écran suivant ou un glisser sur l’autre écran échange la fenêtre avec celle où elle arrive.", on: engine.moveIntoFull == "swap") { engine.moveIntoFull = "swap" }
                 SettingsRadioRow(label: "Empiler par-dessus", hint: "La fenêtre rejoint la pile de la case où elle arrive.", on: engine.moveIntoFull == "stack") { engine.moveIntoFull = "stack" }
             }
 
             SettingsGroup {
                 SettingsRow(label: "Espace entre les fenêtres", hint: "Aussi utilisé autour des bords de l’écran.", anchor: "layout.gap") {
-                    SettingsSlider(value: $engine.gap, range: 0...24, step: 2) { "\(Int($0)) pt" }
+                    SettingsSlider(value: $engine.gap, range: 0...24, step: 2, live: false) { "\(Int($0)) pt" }
                 }
             }
         }
@@ -199,7 +213,7 @@ struct SettingsHighlightPage: SettingsThemed {
                     .fixedSize(horizontal: false, vertical: true)
                 }
                 SettingsRow(label: "Épaisseur de bordure", hint: bordered ? "L’espace entre les fenêtres s’élargit pour l’accueillir." : "Dessinée dans l’espace entre les fenêtres.", anchor: "highlight.width") {
-                    SettingsSlider(value: $engine.borderWidth, range: 2...6, step: 1) { "\(Int($0)) pt" }
+                    SettingsSlider(value: $engine.borderWidth, range: 2...6, step: 1, live: false) { "\(Int($0)) pt" }
                 }
                 .disabled(!bordered)
                 .opacity(bordered ? 1 : 0.45)
@@ -264,8 +278,8 @@ struct SettingsMousePage: SettingsThemed {
     @ObservedObject var engine: WindowEngine
 
     private let always: [(label: String, hint: String)] = [
-        ("Échanger deux fenêtres", "Maintiens ⌘ et fais glisser une fenêtre sur une autre."),
-        ("Ajouter à une pile", "Maintiens ⌥⌘ et fais glisser une fenêtre sur une case."),
+        ("Échanger deux fenêtres", "Fais glisser une fenêtre sur une autre. Avec ⌘, ça marche même si « Glisser pour échanger » est désactivé."),
+        ("Ajouter à une pile", "Maintiens ⌥ (ou ⌥⌘) et fais glisser une fenêtre sur une case."),
         ("Redimensionner", "Fais glisser le bord entre deux fenêtres."),
         ("Déplacer vers un autre écran", "Fais glisser une fenêtre sur l’autre écran."),
     ]

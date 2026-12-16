@@ -43,7 +43,10 @@ final class TourHintPanel {
     func close() {
         timer?.invalidate(); timer = nil
         guard let panel, panel.isVisible else { return }
-        NSAnimationContext.runAnimationGroup({ $0.duration = 0.18; panel.animator().alphaValue = 0 }, completionHandler: { panel.orderOut(nil) })
+        // Shown again during the fade (the user asked for access twice): keep it.
+        NSAnimationContext.runAnimationGroup({ $0.duration = 0.18; panel.animator().alphaValue = 0 }, completionHandler: { [weak self] in
+            if self?.timer == nil { panel.orderOut(nil) }
+        })
     }
 
     private func follow() {
@@ -64,7 +67,11 @@ final class TourHintPanel {
                 placement.side = .none
                 origin = CGPoint(x: visible.maxX - size.width - 12, y: visible.minY + 12)
             }
-            origin!.y = min(max(origin!.y, visible.minY + 4), visible.maxY - size.height - 4)
+            if let y = origin?.y { origin?.y = min(max(y, visible.minY + 4), visible.maxY - size.height - 4) }
+        } else if Date().timeIntervalSince(started) > 4,
+                  NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").isEmpty {
+            // System Settings was quit without granting access: the guide has nothing left to point at.
+            close(); return
         } else if Date().timeIntervalSince(started) > 4, let screen = NSScreen.main {
             placement.side = .none
             origin = CGPoint(x: screen.visibleFrame.maxX - size.width - 12, y: screen.visibleFrame.maxY - size.height - 12)

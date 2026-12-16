@@ -7,7 +7,7 @@ Rangement automatique des fenêtres pour macOS. Ouvre une fenêtre, Mosaïque lu
 - **Grille ou colonnes**, de 1 à 4 fenêtres par écran (des lignes sur un écran vertical). Chaque écran et chaque Space garde son choix.
 - **Piles** : quand l'écran est plein, la nouvelle fenêtre rejoint la case où tu travailles. Une poignée orange au-dessus de la fenêtre montre la pile ; en la survolant, une barre affiche les onglets (glisse-les pour les réordonner, ou sur une autre case pour y déplacer la fenêtre).
 - **Focus**, **No peek** (les autres fenêtres s'effacent), **Clean Space** (fond uni pour partager l'écran) et **Tab View** (toutes les fenêtres, écran par écran).
-- **Souris ou clavier** : ⌘-glisser pour échanger, ⌥⌘-glisser pour empiler, tirer un bord pour redimensionner, raccourcis ⌃⌥.
+- **Souris ou clavier** : glisser une fenêtre sur une autre pour échanger, ⌥-glisser pour empiler, tirer un bord pour redimensionner, raccourcis ⌃⌥.
 - Animations fluides, plusieurs écrans, tailles minimales apprises, apps exclues, réglages complets. Fonctionne hors ligne, ne lit jamais le contenu des fenêtres, n'envoie rien.
 
 ## Installation
@@ -49,6 +49,7 @@ Mosaïque vit dans la barre des menus (pas d'icône dans le Dock). Si son icône
 | ⌃⌥ ↩ | Mettre la fenêtre active en grande place |
 | ⌃⌥ ` / ⌃⌥⇧ ` | Fenêtre suivante / précédente de la pile |
 | ⌃⌥ ] / ⌃⌥ [ | Fenêtre suivante / précédente |
+| ⌃⌥⌘ ← → ↑ ↓ | Activer la fenêtre voisine (ou celle de l'écran d'à côté) |
 | ⌥ ⇥ | Tab View |
 | ⌃⌥ = / ⌃⌥ - / ⌃⌥ 0 | Agrandir / réduire / tailles égales |
 | ⌃⌥ F / ⌃⌥⇧ F | Faire flotter / toujours faire flotter ce type de fenêtre |
@@ -60,7 +61,7 @@ Les raccourcis suivent les lettres de ton clavier (AZERTY compris).
 
 ## Compiler soi-même
 
-Il faut les outils de développement d'Apple (`xcode-select --install`).
+Il faut les outils de développement d'Apple : Xcode, ou seulement les Command Line Tools (`xcode-select --install`). Avec les Command Line Tools seuls, `build.sh` choisit tout seul le SDK le plus récent qui compile SwiftUI (celui de macOS 27 n'y suffit pas) ; pour en imposer un, `MOSAIQUE_SDK=/chemin/vers/MacOSX26.5.sdk zsh build.sh`.
 
 ```sh
 git clone https://github.com/yaibnmo/mosaique.git
@@ -79,7 +80,7 @@ Quitte Mosaïque depuis son menu, supprime `/Applications/Mosaique.app`, puis, s
 
 ```sh
 defaults delete io.github.yaibnmo.mosaique
-rm -rf ~/Library/Application\ Support/Mosaique
+rm -rf ~/Library/Application\ Support/Mosaïque
 tccutil reset Accessibility io.github.yaibnmo.mosaique
 ```
 

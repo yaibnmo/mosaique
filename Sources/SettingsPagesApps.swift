@@ -251,7 +251,8 @@ struct SettingsActivityPage: SettingsThemed {
         "move": ("Échanger les fenêtres", ["⌃", "⌥", "←"], "Échanger la fenêtre avec sa voisine."),
         "cycle": ("Fenêtre suivante", ["⌃", "⌥", "]"], "Activer la fenêtre suivante."),
         "reset": ("Rétablir les tailles", ["⌃", "⌥", "0"], "Revenir aux tailles de départ sur cet écran."),
-        "swap": ("Échanger à la souris", [], "Maintenir ⌘ et glisser une fenêtre sur une autre."),
+        "swap": ("Échanger à la souris", [], "Glisser une fenêtre sur une autre."),
+        "direction": ("Activer une voisine", ["⌃", "⌥", "⌘", "←"], "Activer la fenêtre d’à côté, sans souris."),
         "moveScreen": ("Changer d’écran", [], "Glisser une fenêtre sur l’autre écran."),
         "chip": ("Barre de survol", [], "Passer d’une fenêtre à l’autre d’une pile."),
         "retile": ("Ranger à nouveau", [], "Tout remettre en place depuis la barre des menus."),
@@ -365,7 +366,7 @@ struct SettingsAboutPage: SettingsThemed {
     }
     private let promises: [(label: String, hint: String)] = [
         ("Fonctionne sur ce Mac", "Pas de compte, pas de cloud."),
-        ("Ne lit jamais les fenêtres", "Ni leurs titres, ni ce qu’elles contiennent."),
+        ("Ne lit jamais ce que contiennent les fenêtres", "Seuls leurs titres servent, sur ce Mac : onglets des piles et règles « Toujours flotter »."),
         ("N’envoie rien", "Aucune donnée ne quitte ton Mac."),
     ]
 
