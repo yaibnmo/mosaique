@@ -7,12 +7,13 @@ Rangement automatique des fenêtres pour macOS. Ouvre une fenêtre, Mosaïque lu
 - **Grille ou colonnes**, de 1 à 4 fenêtres par écran (des lignes sur un écran vertical). Chaque écran et chaque Space garde son choix.
 - **Piles** : quand l'écran est plein, la nouvelle fenêtre rejoint la case où tu travailles. Une poignée orange au-dessus de la fenêtre montre la pile ; en la survolant, une barre affiche les onglets (glisse-les pour les réordonner, ou sur une autre case pour y déplacer la fenêtre).
 - **Focus**, **No peek** (les autres fenêtres s'effacent), **Clean Space** (fond uni pour partager l'écran) et **Tab View** (toutes les fenêtres, écran par écran).
-- **Souris ou clavier** : glisser une fenêtre sur une autre pour échanger, ⌥-glisser pour empiler, tirer un bord pour redimensionner, raccourcis ⌃⌥.
-- Animations fluides, plusieurs écrans, tailles minimales apprises, apps exclues, réglages complets. Fonctionne hors ligne, ne lit jamais le contenu des fenêtres, n'envoie rien.
+- **Souris ou clavier** : glisser une fenêtre sur une autre pour échanger, ⌥-glisser pour empiler, ⌘-glisser une fenêtre flottante sur une case pour l'y ranger, tirer un bord pour redimensionner, raccourcis ⌃⌥.
+- **Chaque fenêtre garde sa place** : en changeant de Space, d'onglet (Finder, Terminal, Xcode), après l'avoir masquée, réduite ou sortie du plein écran, elle revient là où elle était.
+- Animations fluides, plusieurs écrans, tailles minimales apprises, apps exclues, réglages complets. Fonctionne hors ligne, ne lit jamais le contenu des fenêtres (seulement leur titre, pour les onglets des piles), n'envoie rien.
 
 ## Installation
 
-Il faut **macOS 15 Sequoia** ou plus récent (Apple Silicon ou Intel).
+Il faut **macOS 15 Sequoia** ou plus récent, macOS 26 et 27 compris (Apple Silicon ou Intel).
 
 **En une commande** — colle ceci dans Terminal :
 
@@ -20,7 +21,7 @@ Il faut **macOS 15 Sequoia** ou plus récent (Apple Silicon ou Intel).
 curl -fsSL https://raw.githubusercontent.com/yaibnmo/mosaique/main/install.sh | bash
 ```
 
-Le script télécharge la dernière version, l'installe dans Applications et l'ouvre. La même commande sert aussi à mettre à jour.
+Le script télécharge la dernière version, l'installe dans Applications et l'ouvre.
 
 **À la main** — télécharge `Mosaique.zip` dans les [Releases](https://github.com/yaibnmo/mosaique/releases/latest), décompresse-le et place `Mosaique.app` dans Applications. L'app n'est pas notarisée par Apple : au premier lancement, macOS la bloque. Lance alors dans Terminal :
 
@@ -36,9 +37,32 @@ ou va dans Réglages Système › Confidentialité et sécurité et clique sur �
 2. Autorise Mosaïque dans **Réglages Système › Confidentialité et sécurité › Accessibilité** : macOS l'exige pour qu'une app puisse déplacer les fenêtres des autres.
 3. Choisis ta disposition, puis clique sur **Ranger mon espace**.
 
-Mosaïque vit dans la barre des menus (pas d'icône dans le Dock). Si son icône n'apparaît pas, ta barre des menus est peut-être pleine : vérifie Réglages Système › Barre des menus, ou rouvre Mosaïque depuis Applications pour afficher ses réglages.
+Si tu fermes la visite en cours de route, elle reprend à la même étape au prochain lancement.
 
-> **Après une mise à jour**, macOS considère la nouvelle copie comme une autre app : réactive-la dans Accessibilité. Si la case est cochée mais que Mosaïque attend toujours, retire la ligne avec « − » et relance l'app (le script d'installation s'en charge).
+Mosaïque vit dans la barre des menus (pas d'icône dans le Dock). Si son icône n'apparaît pas, ta barre des menus est peut-être pleine : vérifie Réglages Système › Barre des menus, ou rouvre Mosaïque depuis Applications : ses réglages s'affichent.
+
+### Mettre à jour
+
+Relance la même commande :
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/yaibnmo/mosaique/main/install.sh | bash
+```
+
+Elle quitte la copie en cours, la remplace et rouvre Mosaïque. Tes réglages sont conservés.
+
+macOS considère la nouvelle copie comme une autre app : il faut la **réautoriser dans Accessibilité**. Le script remet l'autorisation à zéro pour que la demande réapparaisse. Si tu as mis à jour à la main et que la case est cochée mais que Mosaïque attend toujours, retire la ligne avec « − », puis relance l'app.
+
+## Nouveautés de la 1.1.0
+
+- Les dispositions survivent aux changements de Space, aux onglets natifs, à la veille et au rebranchement d'un écran.
+- Un simple glisser échange deux fenêtres (désactivable dans Réglages › Disposition › « Glisser pour échanger »).
+- ⌃⌥⌘ + flèches active la fenêtre voisine.
+- Focus et Clean Space ne concernent plus que leur écran et leur Space ; le reste continue d'être rangé.
+- Les raccourcis sont rendus aux autres apps quand le rangement est coupé ou pendant Stage Manager.
+- Le survol n'active plus une fenêtre cachée sous une autre ; No peek ne grise plus la fenêtre que tu utilises.
+- Les fenêtres d'une même app s'animent ensemble ; moins de travail en arrière-plan.
+- Compile avec les seuls Command Line Tools, y compris sur macOS 27.
 
 ## Raccourcis
 
